@@ -17,6 +17,8 @@ except Exception:  # pragma: no cover - optional at import time
 from neurodent.constants import RECORDING_TIME_TOLERANCE_S
 from neurodent.core.utils import resolve_channels
 
+from .lro_loading import NATIVE_ID_PROPERTY
+
 
 def file_intervals(lro) -> list:
     """Each live file's ``(start, end)`` in a recording, or an empty list when timing is unknown.
@@ -173,12 +175,15 @@ class LroMergeMixin:
 
         A channel has a stable ID, such as Intan's native ``A-009``, which dataset configs key
         on, and a display name, the experimenter's label such as ``LeftAud``, which may be
-        spelled differently on each port or repeat. A requested name matches a channel ID
-        first and a display name second, so a group can be given either way. A display name
-        that several channels carry matches nothing, since it cannot say which channel is
-        meant. Each split recording names its channels as its group asked, so channels given
-        by ID resolve through a channels map keyed on IDs; when the reader set display names
-        (the ``channel_name`` property), they are kept in the ``display_name`` property.
+        spelled differently on each port or repeat. Merging renames a recording's IDs to its
+        names, so the reader's IDs are looked up in the ``native_channel_id`` property, which
+        loading records (``_record_native_channel_ids``). A requested name matches the reader's
+        ID first, the recording's current ID second and a display name third, so a group can be
+        given either way. A display name that several channels carry matches nothing, since it
+        cannot say which channel is meant. Each split recording names its channels as its group
+        asked, so channels given by ID resolve through a channels map keyed on IDs; the reader's
+        display names (the ``channel_name`` property), when it set them, are kept in the
+        ``channel_label`` property.
 
         Before 2026-11-11 a requested name matched only display names, so a group given by ID
         found nothing in a recording whose display names had been edited (the ap3b2 Intan
@@ -207,9 +212,14 @@ class LroMergeMixin:
         if not hasattr(self, "LongRecording") or self.LongRecording is None:
             raise ValueError("No recording loaded to split")
 
-        # Channel IDs match first, display names second; a repeated display name matches nothing
+        # The reader's IDs match first, current IDs second, display names third; a repeated
+        # display name matches nothing
         rec_channel_ids = list(self.LongRecording.get_channel_ids())
         id_lookup = {str(ch_id): ch_id for ch_id in rec_channel_ids}
+        native_ids = []
+        if NATIVE_ID_PROPERTY in self.LongRecording.get_property_keys():
+            native_ids = [str(n) for n in self.LongRecording.get_property(NATIVE_ID_PROPERTY)]
+            id_lookup.update(zip(native_ids, rec_channel_ids))
         if self.channel_names and len(self.channel_names) == len(rec_channel_ids):
             display_names = [str(name) for name in self.channel_names]
         else:
@@ -228,10 +238,11 @@ class LroMergeMixin:
         for channel_list in groups.values():
             all_requested_channels.update(channel_list)
 
+        used_ids = {id_lookup[name] for name in all_requested_channels if name in id_lookup}
         unused_channels = [
             name
             for name, ch_id in zip(display_names, rec_channel_ids)
-            if name not in all_requested_channels and str(ch_id) not in all_requested_channels
+            if name not in all_requested_channels and ch_id not in used_ids
         ]
         if unused_channels:
             logging.warning(
@@ -282,7 +293,7 @@ class LroMergeMixin:
 
             # Name the channels as the group asked, keeping the reader's display names
             if "channel_name" in sub_rec.get_property_keys():
-                sub_rec.set_property("display_name", [str(n) for n in sub_rec.get_property("channel_name")])
+                sub_rec.set_property("channel_label", [str(n) for n in sub_rec.get_property("channel_name")])
                 sub_rec.set_property("channel_name", valid_names)
 
             # Create in-memory LRO wrapper with barebones instantiation

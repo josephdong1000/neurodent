@@ -40,6 +40,9 @@ from neurodent.core.utils import (
 )
 from .recording_metadata import RecordingMetadata
 
+NATIVE_ID_PROPERTY = "native_channel_id"
+"""Recording property holding each channel's ID as its reader gave it; see _record_native_channel_ids."""
+
 # What an unreadable cache actually raises. The readers do not share an exception hierarchy, so this
 # is measured, not assumed:
 #   se.read_edf    -> RuntimeError ("not EDF(+) compliant"), OSError (garbage/empty), FileNotFoundError
@@ -102,6 +105,32 @@ class LroLoadingMixin:
         assert_microvolts(np.asarray(traces, dtype=float), context=f"{type(self).__name__} recording")
 
     @staticmethod
+    def _record_native_channel_ids(recording: "si.BaseRecording") -> "si.BaseRecording":
+        """Keep each channel's ID as the reader gave it, in the ``native_channel_id`` property.
+
+        Merging renames a recording's channel IDs to its channel names
+        (:func:`~neurodent.loading.lro_merge.conform_channels`), and for a reader whose names
+        are an experimenter's labels (Intan's ``channel_name``) that loses the IDs dataset
+        configs name channels by, such as ``A-009``, before an animal's channels are split
+        out. Properties follow a recording through renaming, slicing, resampling and
+        concatenation, so :meth:`split` can still find a channel by the ID its reader gave it.
+        An existing property is kept, so a recording made from another keeps the first
+        reader's IDs.
+
+        Args:
+            recording: A SpikeInterface recording, changed in place.
+
+        Returns:
+            The same recording.
+        """
+        try:
+            if NATIVE_ID_PROPERTY not in recording.get_property_keys():
+                recording.set_property(NATIVE_ID_PROPERTY, [str(i) for i in recording.get_channel_ids()])
+        except (AttributeError, TypeError):
+            pass  # not a SpikeInterface recording
+        return recording
+
+    @staticmethod
     def _extract_channel_names(recording: "si.BaseRecording") -> list[str]:
         """Extract human-readable channel names from a SpikeInterface recording.
 
@@ -131,7 +160,7 @@ class LroLoadingMixin:
     def _init_from_recording(self, recording: "si.BaseRecording"):
         """Initialize LRO from an existing SpikeInterface recording object (in-memory)."""
         # Enforce global dtype and resampling
-        self.LongRecording = self._apply_resampling(recording)
+        self.LongRecording = self._apply_resampling(self._record_native_channel_ids(recording))
         self._validate_units_uV(self.LongRecording)
         recording = self.LongRecording
 
@@ -475,7 +504,7 @@ class LroLoadingMixin:
             pass  # Non-SI recording or mock — keep it
 
         self._n_processed_files = n_processed_files
-        self.LongRecording = self._apply_resampling(rec)
+        self.LongRecording = self._apply_resampling(self._record_native_channel_ids(rec))
         self._validate_units_uV(self.LongRecording)
 
         dt_end = None

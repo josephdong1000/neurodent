@@ -780,7 +780,20 @@ class TestSplitByChannelId:
 
         assert child.channel_names == ["B-010", "B-009"]
         assert child.LongRecording.get_traces()[0].tolist() == [3.0, 2.0]
-        assert list(child.LongRecording.get_property("display_name")) == ["leftVisual", "leftAud"]
+        assert list(child.LongRecording.get_property("channel_label")) == ["leftVisual", "leftAud"]
+
+    def test_ids_still_pick_channels_after_a_merge_renamed_them(self):
+        # Merging conforms a recording to its channel names, which renames its IDs to the
+        # display names; the IDs the reader gave survive in the native_channel_id property
+        from neurodent.loading.lro_merge import conform_channels
+
+        lro = _ported_lro(self.IDS, self.NAMES)
+        conform_channels(lro, lro.channel_names)
+        assert [str(i) for i in lro.LongRecording.get_channel_ids()] == self.NAMES
+
+        child = lro.split({"port_b": ["B-009", "B-010"]})["port_b"]
+        assert child.channel_names == ["B-009", "B-010"]
+        assert child.LongRecording.get_traces()[0].tolist() == [2.0, 3.0]
 
     def test_display_names_still_pick_channels(self):
         child = _ported_lro(self.IDS, self.NAMES).split({"port_a": ["LeftVis", "LeftAud"]})["port_a"]
