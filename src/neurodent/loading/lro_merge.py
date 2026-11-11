@@ -6,6 +6,7 @@ Mixin for :class:`~neurodent.loading.long_recording_organizer.LongRecordingOrgan
 import copy
 import logging
 import warnings
+from collections import Counter
 from datetime import timedelta
 
 try:
@@ -170,15 +171,29 @@ class LroMergeMixin:
         recording. No disk I/O is performed. Use `save_recording()` on individual
         results to save them to disk if needed.
 
+        A channel has a stable ID, such as Intan's native ``A-009``, which dataset configs key
+        on, and a display name, the experimenter's label such as ``LeftAud``, which may be
+        spelled differently on each port or repeat. A requested name matches a channel ID
+        first and a display name second, so a group can be given either way. A display name
+        that several channels carry matches nothing, since it cannot say which channel is
+        meant. Each split recording names its channels as its group asked, so channels given
+        by ID resolve through a channels map keyed on IDs; when the reader set display names
+        (the ``channel_name`` property), they are kept in the ``display_name`` property.
+
+        Before 2026-11-11 a requested name matched only display names, so a group given by ID
+        found nothing in a recording whose display names had been edited (the ap3b2 Intan
+        files), and the split recordings kept the display names.
+
         Args:
             groups (dict[str, list[str]]): Dictionary mapping group names (e.g., 'AnimalA')
-                                           to lists of channel names.
+                                           to lists of channel IDs or display names.
 
         Returns:
             dict[str, LongRecordingOrganizer]: Dictionary mapping group names to new LRO instances.
 
         Raises:
-            ValueError: If requested channels are not found in the recording.
+            ValueError: If requested channels are not found in the recording, or a requested
+                display name is carried by more than one channel.
             ImportError: If SpikeInterface is not available.
 
         Example:
@@ -192,30 +207,32 @@ class LroMergeMixin:
         if not hasattr(self, "LongRecording") or self.LongRecording is None:
             raise ValueError("No recording loaded to split")
 
-        # Build channel name to ID mapping
-        if not self.channel_names:
-            lro_names = [str(x) for x in self.LongRecording.get_channel_ids()]
+        # Channel IDs match first, display names second; a repeated display name matches nothing
+        rec_channel_ids = list(self.LongRecording.get_channel_ids())
+        id_lookup = {str(ch_id): ch_id for ch_id in rec_channel_ids}
+        if self.channel_names and len(self.channel_names) == len(rec_channel_ids):
+            display_names = [str(name) for name in self.channel_names]
         else:
-            lro_names = self.channel_names
-
-        rec_channel_ids = self.LongRecording.get_channel_ids()
-        name_to_id = {}
-        if len(lro_names) == len(rec_channel_ids):
-            for name, ch_id in zip(lro_names, rec_channel_ids):
-                name_to_id[name] = ch_id
-        else:
-            logging.warning(
-                "LRO channel_names length mismatch. Falling back to str(id)."
-            )
-            for ch_id in rec_channel_ids:
-                name_to_id[str(ch_id)] = ch_id
+            if self.channel_names:
+                logging.warning("LRO channel_names length mismatch. Falling back to str(id).")
+            display_names = [str(ch_id) for ch_id in rec_channel_ids]
+        display_counts = Counter(display_names)
+        display_lookup = {
+            name: ch_id
+            for name, ch_id in zip(display_names, rec_channel_ids)
+            if display_counts[name] == 1
+        }
 
         # Track which channels are used for validation warning
         all_requested_channels = set()
         for channel_list in groups.values():
             all_requested_channels.update(channel_list)
 
-        unused_channels = [ch for ch in lro_names if ch not in all_requested_channels]
+        unused_channels = [
+            name
+            for name, ch_id in zip(display_names, rec_channel_ids)
+            if name not in all_requested_channels and str(ch_id) not in all_requested_channels
+        ]
         if unused_channels:
             logging.warning(
                 f"{len(unused_channels)} channels not included in any group: "
@@ -232,14 +249,25 @@ class LroMergeMixin:
             target_ids = []
             valid_names = []
             missing = []
+            repeated = []
 
             for name in channel_subset:
-                if name in name_to_id:
-                    target_ids.append(name_to_id[name])
+                if name in id_lookup:
+                    target_ids.append(id_lookup[name])
                     valid_names.append(name)
+                elif name in display_lookup:
+                    target_ids.append(display_lookup[name])
+                    valid_names.append(name)
+                elif display_counts.get(name, 0) > 1:
+                    repeated.append(name)
                 else:
                     missing.append(name)
 
+            if repeated:
+                raise ValueError(
+                    f"Channel names carried by more than one channel, so they cannot pick a "
+                    f"channel for group '{group_name}': {repeated}. Name these channels by ID."
+                )
             if missing:
                 raise ValueError(
                     f"Channels not found in recording for group '{group_name}': {missing}"
@@ -251,6 +279,11 @@ class LroMergeMixin:
             # Rename channels to string names for consistency
             if hasattr(sub_rec, "rename_channels"):
                 sub_rec = sub_rec.rename_channels(new_channel_ids=valid_names)
+
+            # Name the channels as the group asked, keeping the reader's display names
+            if "channel_name" in sub_rec.get_property_keys():
+                sub_rec.set_property("display_name", [str(n) for n in sub_rec.get_property("channel_name")])
+                sub_rec.set_property("channel_name", valid_names)
 
             # Create in-memory LRO wrapper with barebones instantiation
             child_lro = type(self)(
