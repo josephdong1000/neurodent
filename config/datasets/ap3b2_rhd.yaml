@@ -302,6 +302,8 @@ samples_data:
   - id: AP3B2wt-202-F
     genotype: WT
     sex: Female
+    skip_sessions:            # folder marked "Corrupted file", port D dead: 30 channels, not 40; no rescue possible
+    - "12-16-25_251216_143420"
     channel_subset:
     - A-009
     - A-010
@@ -323,6 +325,8 @@ samples_data:
   - id: AP3B2homo-203-F
     genotype: HOMO
     sex: Female
+    skip_sessions:            # folder marked "Corrupted file", port D dead: 30 channels, not 40; no rescue possible
+    - "12-16-25_251216_143420"
     channel_subset:
     - B-009
     - B-010
@@ -344,6 +348,8 @@ samples_data:
   - id: AP3B2het-237-F
     genotype: HET
     sex: Female
+    skip_sessions:            # folder marked "Corrupted file", port D dead: 30 channels, not 40; no rescue possible
+    - "12-16-25_251216_143420"
     channel_subset:
     - C-009
     - C-010
