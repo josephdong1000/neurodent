@@ -27,11 +27,47 @@ from neurodent.core import utils as core_utils
 from .fragment_analyzer import FragmentAnalyzer
 from .spike_detection import FrequencyDomainSpikeDetector
 from neurodent.results import WindowAnalysisResult, _sanitize_feature_request
+from neurodent.results import autoreject_detector as adr
+from neurodent.results.autoreject_column import flag_cells
+from .autoreject_flags import MIN_FIT_WINDOWS, compute_autoreject_flags, resolve_configurations
 
 try:
     import spikeinterface.preprocessing as spre
 except ImportError:  # pragma: no cover
     spre = None
+
+
+_AUTOREJECT_KEYS = ("configurations", "max_fit_fragments", "fit_seed")
+
+
+def _autoreject_settings(autoreject) -> Optional[dict]:
+    """Return the ``autoreject`` option of ``compute_windowed_analysis`` with every setting filled in.
+
+    Args:
+        autoreject (dict, bool or None): The option, see ``compute_windowed_analysis``.
+
+    Returns:
+        dict or None: ``configurations`` (resolved names), ``max_fit_fragments`` and ``fit_seed``,
+        or None when the option is off.
+
+    Raises:
+        TypeError: If the option is not a dict, a bool or None.
+        ValueError: On an unknown key or configuration.
+    """
+    if autoreject is None or autoreject is False:
+        return None
+    if autoreject is True:
+        autoreject = {}
+    if not isinstance(autoreject, dict):
+        raise TypeError(f"autoreject must be a dict, a bool or None, got {type(autoreject).__name__}")
+    unknown = sorted(set(autoreject) - set(_AUTOREJECT_KEYS))
+    if unknown:
+        raise ValueError(f"unknown autoreject setting(s) {unknown}; the settings are {list(_AUTOREJECT_KEYS)}")
+    return {
+        "configurations": resolve_configurations(autoreject.get("configurations")),
+        "max_fit_fragments": autoreject.get("max_fit_fragments", adr.MAX_FIT_FRAGMENTS),
+        "fit_seed": int(autoreject.get("fit_seed", 0)),
+    }
 
 
 class AnimalAnalyzer:
@@ -134,6 +170,7 @@ class AnimalAnalyzer:
         chunk_duration_s: Optional[float] = 3600,
         batch_fragments: Optional[int] = None,
         first_batch_timeout_s: Optional[float] = core_utils.dask_batches.FIRST_TIMEOUT_S,
+        autoreject: Optional[dict | bool] = None,
         **kwargs,
     ) -> "WindowAnalysisResult":
         """Computes windowed analysis of animal recordings. The data is divided into windows (time bins), then features are extracted from each window. The result is
@@ -177,6 +214,27 @@ class AnimalAnalyzer:
                 :func:`neurodent.core.utils.dask_batches.batch_timeout`). A batch past its
                 deadline raises ``BatchTimeoutError``. None sets no deadline. Defaults to
                 3600.
+            autoreject (dict or bool, optional): Add the adapted autoreject detector's flags of
+                every window as the column ``constants.AUTOREJECT_COLUMN`` ("autoreject"): each
+                row a dict from configuration name to a list of bool, one per channel, True where
+                that configuration flags the window on that channel
+                (:mod:`neurodent.results.autoreject_column`). The flags of each recording come
+                from :func:`neurodent.analysis.autoreject_flags.compute_autoreject_flags`, the
+                procedure of ``scan_recording`` in ``scripts/labeling/rejection_rates.py``, and
+                are joined to the recording's rows by window before the rows are sorted, so they
+                stay aligned. A dict may set ``configurations`` (names from
+                ``autoreject_detector.grid_config_names()``, or "all", the default),
+                ``max_fit_fragments`` (the fit pool cap, default
+                ``autoreject_detector.MAX_FIT_FRAGMENTS``; None or 0 fits on every window) and
+                ``fit_seed`` (the seed of the pool subsample, default 0); True takes every
+                default. The flags always notch each window on its own at
+                ``constants.LINE_FREQ``, as the evaluated procedure does, whatever
+                ``apply_notch_filter`` says. A recording with fewer than
+                ``autoreject_flags.MIN_FIT_WINDOWS`` windows gets None in each of its rows, with a
+                warning. With ``multiprocess_mode="dask"`` and an active ``dask.distributed``
+                client, chunks of windows are scored as tasks on the client, each within the
+                deadlines of ``first_batch_timeout_s``. The settings are checked before any window
+                is analysed. None or False, the default, adds no column.
 
         Note:
             The Dask path caches each recording's windows in a temporary zarr store in the
@@ -187,7 +245,8 @@ class AnimalAnalyzer:
 
         Raises:
             AttributeError: If a feature's ``compute_...()`` function was not implemented, this error will be raised.
-            ValueError: If no recording of the animal is as long as one window.
+            ValueError: If no recording of the animal is as long as one window, or the autoreject
+                settings name an unknown key or configuration.
 
         Returns:
             WindowAnalysisResult: A WindowAnalysisResult object containing extracted features for all recordings,
@@ -195,6 +254,7 @@ class AnimalAnalyzer:
             ``bad_channels_dict`` used to be this analyzer's, holding any LOF threshold's picks.
         """
         features = _sanitize_feature_request(features, exclude)
+        autoreject_settings = _autoreject_settings(autoreject)
 
         self.ao._validate_sampling_rates()
 
@@ -328,6 +388,12 @@ class AnimalAnalyzer:
                         )
 
             lan_df = pd.DataFrame(lan_df)
+            if autoreject_settings is not None:
+                # Joined by window, before the rows are sorted, so each row keeps its own flags
+                lan_df[constants.AUTOREJECT_COLUMN] = self._autoreject_cells(
+                    lrec, lan.n_fragments, window_s, autoreject_settings,
+                    parallel=multiprocess_mode == "dask", first_timeout_s=first_batch_timeout_s,
+                )
 
             logging.debug("Validating timestamps")
             validate_timestamps(lan_df["timestamp"].tolist())
@@ -478,6 +544,50 @@ class AnimalAnalyzer:
             f"Completed frequency-domain spike detection. Total recordings processed: {len(fdsar_list)}"
         )
         return fdsar_list
+
+    def _autoreject_cells(self, lrec, n_windows, window_s, settings, parallel, first_timeout_s):
+        """Return the autoreject column's cells of one recording's windows, in window order.
+
+        Args:
+            lrec (LongRecordingOrganizer): The recording.
+            n_windows (int): Its complete windows, the rows it gives.
+            window_s (float): Window length in seconds.
+            settings (dict): :func:`_autoreject_settings` of the ``autoreject`` option.
+            parallel (bool): Score chunks on the active dask client, when there is one.
+            first_timeout_s (float, optional): Deadline of the first chunk scored on a client.
+
+        Returns:
+            list: One cell per window, or None per window for a recording with fewer than
+            ``MIN_FIT_WINDOWS`` windows.
+
+        Raises:
+            RuntimeError: If the flags do not cover exactly the recording's windows.
+        """
+        if n_windows < MIN_FIT_WINDOWS:
+            logging.warning(
+                f"{lrec.display_name} has {n_windows} windows, fewer than the {MIN_FIT_WINDOWS} the "
+                f"autoreject cutoff search needs, so its rows get no autoreject flags (None)."
+            )
+            return [None] * n_windows
+        logging.info(
+            f"Computing autoreject flags of {len(settings['configurations'])} configurations for "
+            f"{lrec.display_name}"
+        )
+        result = compute_autoreject_flags(
+            lrec,
+            settings["configurations"],
+            window_s=window_s,
+            max_fit_fragments=settings["max_fit_fragments"],
+            fit_seed=settings["fit_seed"],
+            parallel=parallel,
+            first_timeout_s=first_timeout_s,
+        )
+        if result.flags.shape[0] != n_windows:
+            raise RuntimeError(
+                f"{lrec.display_name}: autoreject flags cover {result.flags.shape[0]} windows, the "
+                f"recording gives {n_windows} rows"
+            )
+        return flag_cells(result.flags, result.configurations)
 
     def _process_fragment_serial(
         self, idx, features, lan: LongRecordingAnalyzer, window_s, kwargs: dict

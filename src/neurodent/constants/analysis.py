@@ -245,6 +245,15 @@ FEATURES = LINEAR_FEATURES + LINEAR_2D_FEATURES + BAND_FEATURES + MATRIX_FEATURE
 WAR_FEATURES = [f for f in FEATURES if "nspike" not in f]
 """Features available in WindowAnalysisResult (excludes spike-related)."""
 
+AUTOREJECT_COLUMN = "autoreject"
+"""WAR column of the adapted autoreject detector's flags, which is not a feature.
+
+``AnimalAnalyzer.compute_windowed_analysis(autoreject=...)`` adds it. Each row holds a dict from
+configuration name to a list of bool, one per channel, True where that configuration flags the window
+on that channel, or None for a recording the detector could not be fit on. See
+:mod:`neurodent.results.autoreject_column`.
+"""
+
 # ---------------------------------------------------------------------------
 # Centralised feature-name → FeatureType mapping
 # ---------------------------------------------------------------------------

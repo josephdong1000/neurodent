@@ -137,6 +137,7 @@ from .analysis import (
     HIST_FEATURES,
     FEATURES,
     WAR_FEATURES,
+    AUTOREJECT_COLUMN,
     FEATURE_TYPES,
     classify_feature,
 
@@ -201,6 +202,7 @@ __all__ = [
     "HIST_FEATURES",
     "FEATURES",
     "WAR_FEATURES",
+    "AUTOREJECT_COLUMN",
     "FREQ_BANDS",
     "BAND_NAMES",
     "COMPONENT_LABELS",
