@@ -38,6 +38,7 @@ import pyarrow.parquet as pq
 
 from neurodent import constants
 from neurodent.core.utils import resolve_channels, atomic_write_json, safe_unlink, slugify
+from .autoreject_column import reorder_pad_cells
 from .feature_handlers import handler_for
 from .filters import (
     DEFAULT_MIN_RMS,
@@ -118,7 +119,12 @@ class Transform(abc.ABC):
 
 
 class ReorderAndPadChannels(Transform):
-    """Reorder + pad channel axis to match ``target_channels``."""
+    """Reorder + pad channel axis to match ``target_channels``.
+
+    The flags of the autoreject column (``constants.AUTOREJECT_COLUMN``) move with their
+    channels, and a padded channel is never flagged, as in
+    ``WindowAnalysisResult.reorder_and_pad_channels``.
+    """
 
     def __init__(self, target_channels: list[str] | None = None, use_abbrevs: bool = True):
         if target_channels is None:
@@ -158,6 +164,13 @@ class ReorderAndPadChannels(Transform):
                 batch_df[feature] = handler.reorder_pad(
                     batch_df[feature], self.channel_map, self.source_channels, self.target_channels
                 )
+        if constants.AUTOREJECT_COLUMN in batch_df.columns:
+            batch_df[constants.AUTOREJECT_COLUMN] = reorder_pad_cells(
+                batch_df[constants.AUTOREJECT_COLUMN],
+                self.channel_map,
+                self.source_channels,
+                len(self.target_channels),
+            )
         return batch_df
 
     def update_metadata(self, metadata):
@@ -310,7 +323,9 @@ class AggregateTimeWindows(Transform):
 
     Single ``is_aggregating=True`` transform per chain (must be terminal).
     Per-batch :meth:`apply` updates per-group accumulators; :meth:`finalize`
-    emits the small aggregated DataFrame.
+    emits the small aggregated DataFrame. The autoreject column
+    (``constants.AUTOREJECT_COLUMN``) is left out, as in
+    ``WindowAnalysisResult.aggregate_time_windows``.
     """
 
     is_aggregating = True
@@ -342,6 +357,7 @@ class AggregateTimeWindows(Transform):
                 self._non_groupby_pair = col
 
     def apply(self, batch_df):
+        batch_df = batch_df.drop(columns=[constants.AUTOREJECT_COLUMN], errors="ignore")
         if self._column_order is None:
             self._column_order = list(batch_df.columns)
 

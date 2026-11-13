@@ -18,6 +18,7 @@ import pandas as pd
 
 from neurodent import constants
 from neurodent.core.utils import resolve_channel, slugify
+from .autoreject_column import reorder_pad_cells
 from .feature_utils import average_feature
 from .feature_handlers import handler_for
 
@@ -327,8 +328,12 @@ class WindowAnalysisResult(
         self._feature_columns = [
             x for x in self.result.columns if x in constants.FEATURES
         ]
+        # The autoreject flags are neither a feature nor metadata to carry alongside features, so
+        # get_result and get_channel_averaged_result leave them out
         self._nonfeature_columns = [
-            x for x in self.result.columns if x not in constants.FEATURES
+            x
+            for x in self.result.columns
+            if x not in constants.FEATURES and x != constants.AUTOREJECT_COLUMN
         ]
         self.animaldays = self.result.loc[:, "animalday"].unique()
 
@@ -372,7 +377,9 @@ class WindowAnalysisResult(
         This method ensures that the data has a consistent channel order and structure
         by reordering existing channels and padding missing channels with NaNs. Channels
         present in the data but **absent from** ``target_channels`` are dropped; a warning
-        names them so a montage gap can never silently discard data.
+        names them so a montage gap can never silently discard data. The flags of the
+        autoreject column (``constants.AUTOREJECT_COLUMN``) move with their channels, and a
+        padded channel is never flagged.
 
         Args:
             target_channels (list[str], optional): List of target channel names to match.
@@ -418,6 +425,10 @@ class WindowAnalysisResult(
             handler = handler_for(feature)
             result[feature] = handler.reorder_pad(
                 result[feature], channel_map, list(channel_names), target_channels
+            )
+        if constants.AUTOREJECT_COLUMN in result.columns:
+            result[constants.AUTOREJECT_COLUMN] = reorder_pad_cells(
+                result[constants.AUTOREJECT_COLUMN], channel_map, list(channel_names), len(target_channels)
             )
 
         if inplace:
@@ -501,6 +512,9 @@ class WindowAnalysisResult(
     ) -> None:
         """Aggregate time windows into a single data point per groupby by averaging features. This reduces the number of rows in the result.
 
+        The autoreject column (``constants.AUTOREJECT_COLUMN``) is left out of the aggregated
+        result: the flags of single windows have no value for a group of windows.
+
         Args:
             groupby (list[str] | str, optional): Columns to group by. Defaults to ['animalday', 'isday'], which groups by animalday (recording session) and isday (day/night).
 
@@ -520,9 +534,10 @@ class WindowAnalysisResult(
                 f"Columns {groupby} not found in result. Columns: {self.result.columns.tolist()}"
             )
 
-        features = [f for f in constants.FEATURES if f in self.result.columns]
+        source = self.result.drop(columns=[constants.AUTOREJECT_COLUMN], errors="ignore")
+        features = [f for f in constants.FEATURES if f in source.columns]
         logging.debug(f"Aggregating {features}")
-        result_grouped = self.result.groupby(groupby)
+        result_grouped = source.groupby(groupby)
 
         agg_dict = {}
 
@@ -538,7 +553,7 @@ class WindowAnalysisResult(
             if col not in groupby and col not in special_agg_cols
         ]
         for col in constant_cols:
-            if col in self.result.columns:
+            if col in source.columns:
                 is_constant = result_grouped[col].nunique() == 1
                 if not is_constant.all():
                     non_constant_groups = is_constant[~is_constant].index.tolist()
@@ -547,13 +562,13 @@ class WindowAnalysisResult(
                     )
                 agg_dict[col] = lambda df, col=col: df[col].iloc[0]
 
-        if "duration" in self.result.columns:
+        if "duration" in source.columns:
             agg_dict["duration"] = lambda df: np.sum(df["duration"])
 
-        if "endfile" in self.result.columns:
+        if "endfile" in source.columns:
             agg_dict["endfile"] = lambda df: df["endfile"].iloc[-1]
 
-        if "timestamp" in self.result.columns:
+        if "timestamp" in source.columns:
             agg_dict["timestamp"] = lambda df: df["timestamp"].iloc[0]
 
         for feat in features:
@@ -565,7 +580,7 @@ class WindowAnalysisResult(
             lambda df: pd.Series(
                 {
                     col: agg_dict[col](df)
-                    for col in self.result.columns
+                    for col in source.columns
                     if col not in groupby
                 }
             )

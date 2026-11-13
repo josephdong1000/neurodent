@@ -17,17 +17,20 @@ from neurodent.core.utils import atomic_output_path, atomic_write_json, slugify
 
 def _column_needs_encoding(col_name: str) -> bool:
     """Return True iff *col_name* is a WAR feature column whose cells hold
-    nested values (list, dict, tuple, ndarray).
+    nested values (list, dict, tuple, ndarray), or the autoreject column.
 
     Every feature column qualifies — LINEAR cells are stored as a list of C
     scalars per row, BAND cells as a dict-of-lists, HIST cells as a tuple of
-    arrays, etc.  Non-feature columns (animal, animalday, timestamp, duration,
-    endfile, …) are scalar per row and skip the nested-encoding path.
+    arrays, etc.  The autoreject column (:data:`constants.AUTOREJECT_COLUMN`)
+    holds a dict of per-channel lists of bool per row, so it is encoded the
+    same way, and the loaders decode it back to dicts of lists. Other non-feature
+    columns (animal, animalday, timestamp, duration, endfile, …) are scalar per
+    row and skip the nested-encoding path.
 
     Uses :data:`constants.FEATURE_TYPES` as the schema source of truth, so new
     ``FeatureType`` additions are picked up without changing this code.
     """
-    return col_name in constants.FEATURE_TYPES
+    return col_name in constants.FEATURE_TYPES or col_name == constants.AUTOREJECT_COLUMN
 
 class WARSerializationMixin:
     """Mixin: see module docstring."""
@@ -240,9 +243,9 @@ class WARSerializationMixin:
         """Encode a DataFrame for parquet write. Shared by eager + streaming saves.
 
         Columns whose name is in :data:`constants.FEATURE_TYPES` with a non-LINEAR
-        type are encoded as native nested pyarrow types (via ``_to_nested_python``
-        + ``pa.array``) with a per-cell JSON fallback for shapes pyarrow can't
-        infer.  tz-aware datetimes are normalized to UTC.  Pass an explicit
+        type, and the autoreject column, are encoded as native nested pyarrow types
+        (via ``_to_nested_python`` + ``pa.array``) with a per-cell JSON fallback for
+        shapes pyarrow can't infer.  tz-aware datetimes are normalized to UTC.  Pass an explicit
         ``encoded_cols`` list to override the schema-based detection (e.g. when
         round-tripping non-WAR DataFrames).
 

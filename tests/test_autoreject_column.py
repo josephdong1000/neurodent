@@ -165,3 +165,188 @@ def test_flag_cells_shape_is_checked():
     assert cells[1] == {"a": [False, False, True], "b": [False, False, False]}
     with pytest.raises(ValueError, match="expected"):
         flag_cells(flags, ["a"])
+
+
+# The column through save, load, the streaming engine and every consumer of feature columns
+
+import importlib.util  # noqa: E402
+import json  # noqa: E402
+from pathlib import Path  # noqa: E402
+
+import pandas as pd  # noqa: E402
+import pyarrow.parquet as pq  # noqa: E402
+
+from neurodent.plotting import ExperimentPlotter  # noqa: E402
+from neurodent.results import WindowAnalysisResult  # noqa: E402
+from neurodent.results.zeitgeber import _extract_zeitgeber_frame  # noqa: E402
+
+REPO = Path(__file__).resolve().parents[1]
+FLAG_CONFIGS = ["autoreject/self", "welch/v2/self+CMR@nf20_na50", "welch/v3/self@nf80_na200"]
+ANIMALS = [
+    ("a1", "A1", "WT", "Male", {"days": 2}),
+    ("a2", "A2", "KO", "Female", {"channels": ["LMot", "RMot", "LBar", "RBar"], "windows": 30}),
+]
+
+
+def _with_flags(war, seed):
+    """``war`` with random flags in the autoreject column, and None in row 3."""
+    flags = np.random.default_rng(seed).random((len(war.result), len(FLAG_CONFIGS), len(war.channel_names))) < 0.3
+    cells = flag_cells(flags, FLAG_CONFIGS)
+    cells[3] = None
+    war.result[COLUMN] = cells
+    return war
+
+
+@pytest.fixture
+def war_pairs(create_war_files, tmp_path):
+    """Each animal's WAR folder without the column, and a copy with it, as ``(plain, flagged)`` pairs."""
+    pairs = []
+    for seed, (parquet_path, _) in enumerate(create_war_files(ANIMALS)):
+        war = _with_flags(WindowAnalysisResult.load_parquet_and_json(parquet_path.parent), seed)
+        flagged = tmp_path / "flagged" / parquet_path.parent.name
+        war.save_parquet_and_json(flagged)
+        pairs.append((parquet_path.parent, flagged))
+    return pairs
+
+
+def _load(folder):
+    return WindowAnalysisResult.load_parquet_and_json(folder, filename="war")
+
+
+def _expected_cells(folder, seed):
+    return _with_flags(_load(folder), seed).result[COLUMN].tolist()
+
+
+def test_parquet_round_trip_keeps_the_column(war_pairs):
+    for seed, (plain, flagged) in enumerate(war_pairs):
+        loaded = _load(flagged).result[COLUMN].tolist()
+        assert loaded == _expected_cells(plain, seed)
+        assert loaded[3] is None
+        assert all(type(x) is bool for x in loaded[0][FLAG_CONFIGS[0]])
+        meta = json.loads(pq.ParquetFile(flagged / "war.parquet").schema_arrow.metadata[b"neurodent"])
+        assert COLUMN in meta["encoded_columns"]
+
+
+def test_streaming_scan_and_save_keep_the_column(war_pairs, tmp_path):
+    for seed, (plain, flagged) in enumerate(war_pairs):
+        out = tmp_path / "streamed" / flagged.name
+        WindowAnalysisResult.scan_parquet_and_json(flagged).add_unique_hash(2).save_parquet_and_json(out, batch_size=7)
+        assert _load(out).result[COLUMN].tolist() == _expected_cells(plain, seed)
+
+
+def _moved(cells, source, target):
+    """What reordering does to the cells: each flag goes with its channel, a padded channel is False."""
+    out = []
+    for cell in cells:
+        if cell is None:
+            out.append(None)
+            continue
+        out.append({
+            name: [bool(flags[source.index(ch)]) if ch in source else False for ch in target]
+            for name, flags in cell.items()
+        })
+    return out
+
+
+def test_reordering_channels_moves_the_flags_eager_and_streaming(war_pairs, tmp_path):
+    plain, flagged = war_pairs[1]
+    target = ["RBar", "LAud", "LMot", "RMot"]  # drops LBar, pads LAud
+    war = _load(flagged)
+    source = list(war.channel_abbrevs)
+    before = war.result[COLUMN].tolist()
+
+    copy = war.reorder_and_pad_channels(target, use_abbrevs=True, inplace=False)
+    assert war.result[COLUMN].tolist() == before, "inplace=False leaves the WAR alone"
+    assert copy[COLUMN].tolist() == _moved(before, source, target)
+
+    war.reorder_and_pad_channels(target, use_abbrevs=True)
+    out = tmp_path / "standardized"
+    WindowAnalysisResult.scan_parquet_and_json(flagged).reorder_and_pad_channels(target).save_parquet_and_json(
+        out, batch_size=4
+    )
+    streamed = _load(out)
+    assert streamed.result[COLUMN].tolist() == war.result[COLUMN].tolist() == _moved(before, source, target)
+    assert streamed.channel_names == target
+
+
+def test_other_filters_leave_the_column_alone(war_pairs, tmp_path):
+    plain, flagged = war_pairs[0]
+    expected = _expected_cells(plain, 0)
+    config = {"high_rms": {"max_rms": 1.2}, "reject_channels": {"bad_channels": ["RMot"]}}
+
+    eager = _load(flagged).apply_filters(config, min_valid_channels=2)
+    out = tmp_path / "filtered"
+    WindowAnalysisResult.scan_parquet_and_json(flagged).apply_filters(config, min_valid_channels=2).save_parquet_and_json(out)
+    assert eager.result[COLUMN].tolist() == expected
+    assert _load(out).result[COLUMN].tolist() == expected
+    assert np.isnan(np.array(eager.result["rms"].tolist())).any(), "the filters masked feature cells"
+
+
+def test_aggregating_windows_leaves_the_column_out(war_pairs, tmp_path):
+    for plain, flagged in war_pairs:
+        expected = _load(plain)
+        expected.aggregate_time_windows(["animalday", "isday"])
+        eager = _load(flagged)
+        eager.aggregate_time_windows(["animalday", "isday"])
+        assert COLUMN not in eager.result.columns
+        pd.testing.assert_frame_equal(eager.result, expected.result)
+
+        outs = {}
+        for name, folder in (("plain", plain), ("flagged", flagged)):
+            outs[name] = tmp_path / "flattened" / name / folder.name
+            WindowAnalysisResult.scan_parquet_and_json(folder).aggregate_time_windows(
+                ["animalday", "isday"]
+            ).save_parquet_and_json(outs[name], batch_size=9)
+        streamed = _load(outs["flagged"]).result
+        assert COLUMN not in streamed.columns
+        pd.testing.assert_frame_equal(streamed, _load(outs["plain"]).result)
+
+
+def test_feature_accessors_leave_the_column_out(war_pairs):
+    for plain, flagged in war_pairs:
+        with_column, without = _load(flagged), _load(plain)
+        assert COLUMN not in with_column._nonfeature_columns + with_column._feature_columns
+        for method, args in (
+            ("get_result", (["rms", "psdband"],)),
+            ("get_channel_averaged_result", (["rms", "psdband", "zcohere", "psdslope"],)),
+            ("get_groupavg_result", (["rms", "psdfrac"],)),
+            ("get_grouprows_result", (["rms"],)),
+        ):
+            got = getattr(with_column, method)(*args)
+            assert COLUMN not in got.columns, method
+            pd.testing.assert_frame_equal(got, getattr(without, method)(*args), obj=method)
+
+
+def test_zeitgeber_and_relfreq_extraction_ignore_the_column(war_pairs, monkeypatch):
+    import logging as _logging
+
+    import yaml
+
+    spec = importlib.util.spec_from_file_location(
+        "generate_relfreq_plots_for_autoreject", REPO / "workflow" / "scripts" / "generate_relfreq_plots.py"
+    )
+    relfreq = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(relfreq)
+    monkeypatch.setattr(relfreq, "setup_snakemake_logging", lambda _: _logging.getLogger(__name__))
+    with open(REPO / "config" / "config.yaml", encoding="utf-8") as f:
+        config = yaml.safe_load(f)["analysis"]
+    zeitgeber = {k: v for k, v in config["zeitgeber"].items() if k != "features"}
+    zeitgeber_features = ["logrms", "logpsdband", "zcohere", "psdslope"]
+
+    for plain, flagged in war_pairs:
+        with_column, without = _load(flagged), _load(plain)
+        pd.testing.assert_frame_equal(
+            _extract_zeitgeber_frame(with_column, "x", zeitgeber_features, zeitgeber),
+            _extract_zeitgeber_frame(without, "x", zeitgeber_features, zeitgeber),
+        )
+        got = relfreq.extract_features_from_war(with_column, ["lognspike", "zcohere", "logpsdfrac"])
+        expected = relfreq.extract_features_from_war(without, ["lognspike", "zcohere", "logpsdfrac"])
+        for feature, frame in got.items():
+            assert COLUMN not in frame.columns, feature
+            pd.testing.assert_frame_equal(frame, expected[feature], obj=feature)
+
+
+def test_experiment_plotter_does_not_take_the_column(war_pairs):
+    plotter = ExperimentPlotter([_load(flagged) for _, flagged in war_pairs], features=["rms", "psdband"])
+    assert all(COLUMN not in df.columns for df in plotter.df_wars)
+    assert COLUMN not in plotter.concat_df_wars.columns

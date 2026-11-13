@@ -11,7 +11,10 @@ needs, hold None, which flags nothing.
 One dict per row keeps every configuration's flags with its window through every row operation (the
 sort by timestamp, the row batches of the streaming engine) and names the configurations in the data
 itself, so a filter can refuse a configuration the WAR does not hold. The flags are not a feature: the
-column is never averaged, plotted or masked by a filter.
+column is never averaged, plotted or masked by a filter. Reordering and padding the channels moves the
+flags with their channels, and a padded channel is never flagged. Aggregating windows leaves the column
+out, since the flags of single windows have no value for a group of them. The parquet files store the
+column as a struct of lists of bool, and a parquet round trip gives each dict its keys in sorted order.
 """
 
 from __future__ import annotations
@@ -39,3 +42,36 @@ def flag_cells(flags: np.ndarray, configurations: list) -> list:
         )
     names = list(configurations)
     return [{name: window[k].tolist() for k, name in enumerate(names)} for window in flags]
+
+
+def reorder_pad_cells(cells, channel_map: dict, source_channels: list, n_target: int) -> list:
+    """Return the cells with each configuration's flags in a new channel order.
+
+    Mirrors the features' ``reorder_pad`` (:mod:`neurodent.results.feature_handlers`): a source channel
+    the target lacks is dropped, and a target channel the source lacks is never flagged (False), where
+    a feature is padded with NaN. New dicts and lists are built, so cells shared with another frame are
+    left alone.
+
+    Args:
+        cells: The column's cells, dicts or None.
+        channel_map (dict[str, int]): Target position of each target channel.
+        source_channels (list[str]): The cells' current channel order.
+        n_target (int): Number of target channels.
+
+    Returns:
+        list: The reordered cells; None stays None.
+    """
+    moves = [(i, channel_map[ch]) for i, ch in enumerate(source_channels) if ch in channel_map]
+    out = []
+    for cell in cells:
+        if not isinstance(cell, dict):
+            out.append(None)
+            continue
+        new = {}
+        for name, flags in cell.items():
+            row = [False] * n_target
+            for src, dst in moves:
+                row[dst] = bool(flags[src])
+            new[name] = row
+        out.append(new)
+    return out

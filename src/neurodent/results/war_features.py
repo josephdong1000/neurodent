@@ -37,7 +37,9 @@ class WARFeatureMixin:
             allow_missing (bool, optional): If True, will return all requested features as columns regardless if they exist in result. Defaults to False.
 
         Returns:
-            pd.DataFrame: DataFrame with features in columns and windows in rows
+            pd.DataFrame: DataFrame with features in columns and windows in rows, and the
+            non-feature columns except the autoreject column (``constants.AUTOREJECT_COLUMN``),
+            which ``result`` holds.
         """
         features = _sanitize_feature_request(features, exclude)
         if not allow_missing:
@@ -144,7 +146,8 @@ class WARFeatureMixin:
 
         Returns:
             pd.DataFrame: DataFrame with all features averaged to scalars per time window.
-                - Non-feature columns (timestamp, animalday, etc.) are preserved
+                - Non-feature columns (timestamp, animalday, etc.) are preserved, except the
+                  autoreject column (``constants.AUTOREJECT_COLUMN``)
                 - Band features expanded to 5 columns per feature (one per frequency band)
                 - Matrix features expanded to 5 columns per feature (one per frequency band)
                 - All feature values are scalars (float)
