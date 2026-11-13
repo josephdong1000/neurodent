@@ -2,6 +2,7 @@
 
 import copy
 import json
+import re
 from pathlib import Path
 
 
@@ -372,6 +373,45 @@ def pre_filter_config(config: dict) -> dict:
     return out
 
 
+AUTOREJECT_KEYS = (
+    ("analysis", "war_generation", "compute_windowed_analysis", "autoreject"),
+    ("analysis", "autoreject_filter"),
+    ("analysis", "channel_filter_config", "manual", "autoreject_mode"),
+)
+"""Where the autoreject settings live. :func:`check_autoreject_config` refuses other keys naming autoreject."""
+
+
+def _names_autoreject(key) -> bool:
+    """Whether a config key names autoreject, ignoring case and separators."""
+    return "autorej" in re.sub(r"[^a-z]", "", str(key).lower())
+
+
+def _misplaced_autoreject_keys(config: dict) -> list:
+    """Return the dotted paths of the keys that name autoreject but are not in :data:`AUTOREJECT_KEYS`.
+
+    Looks at the top-level keys and everywhere under ``analysis``, but not inside the settings
+    themselves, whose own keys the schema checks.
+    """
+    found = []
+
+    def walk(node, path):
+        for key, value in node.items():
+            here = path + (str(key),)
+            if here in AUTOREJECT_KEYS:
+                continue
+            if _names_autoreject(key):
+                found.append(".".join(here))
+            elif isinstance(value, dict):
+                walk(value, here)
+
+    for key, value in config.items():
+        if key == "analysis" and isinstance(value, dict):
+            walk(value, ("analysis",))
+        elif _names_autoreject(key):
+            found.append(str(key))
+    return found
+
+
 def check_autoreject_config(config: dict) -> None:
     """Refuse autoreject settings the pipeline cannot run, when the Snakefile loads the config.
 
@@ -384,13 +424,27 @@ def check_autoreject_config(config: dict) -> None:
     war_channel_filtering_manual would refuse later; war_fragment_filtering used to apply the
     configuration and no longer reads it.
 
+    A key at the top level or under ``analysis`` whose name holds "autoreject" (case and separators
+    ignored) and that is not one of :data:`AUTOREJECT_KEYS` is refused too, such as
+    ``analysis.autoreject_filters``, ``channel_filter_config.lof.autoreject_mode`` or an
+    ``autoreject`` entry of ``fragment_filter_config``. Such a key used to pass both the schema and
+    this check, and the run then left autoreject off, or applied it where the evaluation does not,
+    without a word.
+
     Args:
         config (dict): The merged pipeline config.
 
     Raises:
-        ValueError: If a name is not in the grid, the filter's configuration is not among those
-            generated, or replace mode has no configuration.
+        ValueError: If a key naming autoreject is not one of the settings, a name is not in the
+            grid, the filter's configuration is not among those generated, or replace mode has no
+            configuration.
     """
+    misplaced = _misplaced_autoreject_keys(config)
+    if misplaced:
+        raise ValueError(
+            f"config key(s) {misplaced} name autoreject but are not autoreject settings, so the run would "
+            f"ignore them or apply them elsewhere; the settings are {['.'.join(p) for p in AUTOREJECT_KEYS]}"
+        )
     analysis = config.get("analysis") or {}
     configuration = (analysis.get("autoreject_filter") or {}).get("configuration")
     manual = (analysis.get("channel_filter_config") or {}).get("manual") or {}

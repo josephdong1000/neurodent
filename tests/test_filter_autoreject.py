@@ -11,6 +11,7 @@ combinations the evaluation scores.
 import copy
 import importlib.util
 import logging
+import re
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -305,6 +306,39 @@ def test_the_branches_give_the_combinations_the_evaluation_scores(wars, tmp_path
 def test_the_snakefile_check_refuses_settings_the_scripts_would_refuse(analysis, match):
     with pytest.raises(ValueError, match=match):
         check_autoreject_config({"analysis": analysis})
+
+
+@pytest.mark.parametrize("path, value", [
+    (("analysis", "autoreject_filters"), {"configuration": CHOSEN}),
+    (("analysis", "Auto_Reject_Filter"), {"configuration": CHOSEN}),
+    (("analysis", "channel_filter_config", "manual", "autoreject_mod"), "replace"),
+    (("analysis", "channel_filter_config", "lof", "autoreject_mode"), "add"),
+    (("analysis", "war_generation", "compute_windowed_analysis", "autorejects"), {"configurations": "all"}),
+    (("analysis", "war_generation", "autoreject"), {"configurations": "all"}),
+    (("analysis", "fragment_filter_config", "autoreject"), {"configuration": CHOSEN}),
+    (("autoreject_filter",), {"configuration": CHOSEN}),
+])
+def test_the_snakefile_check_refuses_a_key_naming_autoreject_that_is_no_setting(path, value):
+    """A misspelled or misplaced setting used to pass the schema and the check, and the run ignored it."""
+    import yaml
+
+    config = yaml.safe_load((REPO / "config" / "config.yaml").read_text())
+    target = config
+    for key in path[:-1]:
+        target = target[key]
+    target[path[-1]] = value
+    with pytest.raises(ValueError, match=re.escape(f"['{'.'.join(path)}'] name autoreject")):
+        check_autoreject_config(config)
+
+
+@pytest.mark.parametrize("dataset", sorted(p.stem for p in (REPO / "config" / "datasets").glob("*.yaml")))
+def test_the_snakefile_check_accepts_every_shipped_dataset(dataset, tmp_path):
+    from neurodent.workflow.utils.config import load_dataset_config
+
+    check_autoreject_config(load_dataset_config(
+        dataset, config_path=REPO / "config" / "config.yaml", local_path=tmp_path / "none.yaml",
+        datasets_dir=REPO / "config" / "datasets",
+    ))
 
 
 def test_the_snakefile_check_accepts_the_shipped_settings_and_a_grid_name():
