@@ -26,8 +26,9 @@ from neurodent.workflow.utils import load_animal_recordings, local_cluster_kwarg
 def load_samples_and_config():
     """Load the samples config and the analysis config from the rule's params.
 
-    ``config`` is the rule's analysis config, without the execution-only keys (see
-    ``neurodent.workflow.utils.analysis_config``). The scratch directory and the Dask settings
+    ``config`` is the rule's analysis config, without the execution-only keys and the filter
+    settings (see ``neurodent.workflow.utils.pre_filter_config``; it used to be
+    ``analysis_config``, with the filter settings). The scratch directory and the Dask settings
     are read from ``snakemake.config`` where they are used.
     """
     # Get parameters from Snakemake
@@ -50,9 +51,9 @@ def compute_lof_scores(az, config):
 
     Args:
         az (AnimalAnalyzer): The analyzer of the animal's recordings.
-        config (dict): The rule's analysis config, as ``analysis_config`` gives it.
+        config (dict): The rule's analysis config, as ``pre_filter_config`` gives it.
             ``lof_chunk_duration_s`` is read from ``analysis.channel_filter_config.lof`` and
-            defaults to 60.
+            defaults to 60; it is the one LOF setting that config keeps.
     """
     lof_config = config["analysis"]["channel_filter_config"]["lof"]
     az.compute_bad_channels(
@@ -74,7 +75,8 @@ def generate_war_for_animal(samples_config, config, animal_folders, animal_id, c
     war_channel_filtering_manual can apply one of them later without new WARs.
 
     Args:
-        config: The rule's analysis config. The scratch directory (``temp_directory``) and the
+        config: The rule's analysis config, ``pre_filter_config`` of the pipeline config, which
+            leaves out the filter settings. The scratch directory (``temp_directory``) and the
             Dask interface (``cluster.war_generation.interface``) are read from
             ``snakemake.config`` instead, because the analysis config leaves them out so that
             changing them does not rerun the job.
