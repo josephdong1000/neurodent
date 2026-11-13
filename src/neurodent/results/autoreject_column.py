@@ -6,7 +6,7 @@
 configuration name (``autoreject_detector.grid_config_names()``) to a list of bool, one per channel in
 the WAR's channel order, True where that configuration flags the window on that channel. The rows of
 a recording the detector could not be fit on, one with fewer complete windows than the cutoff search
-needs, hold None, which flags nothing.
+needs or with NaN or inf samples, hold None, which flags nothing.
 
 One dict per row keeps every configuration's flags with its window through every row operation (the
 sort by timestamp, the row batches of the streaming engine) and names the configurations in the data

@@ -29,8 +29,11 @@ CONFIGS = ["autoreject/self", "welch/v2/self+CMR@nf40_na100", "welch/v3/self@nf2
 COLUMN = constants.AUTOREJECT_COLUMN
 
 
-def _lro(n_samples, start, n_channels=3, seed=0, bursts=()):
-    """An in-memory recording of noise and a 7 Hz rhythm, in uV, with ``(window, channel, amplitude)`` bursts."""
+def _lro(n_samples, start, n_channels=3, seed=0, bursts=(), nan_at=()):
+    """An in-memory recording of noise and a 7 Hz rhythm, in uV, with ``(window, channel, amplitude)`` bursts.
+
+    ``nan_at`` holds ``(window, channel)`` cells given one NaN sample.
+    """
     rng = np.random.default_rng(seed)
     t = np.arange(n_samples) / FS
     data = rng.standard_normal((n_samples, n_channels)) * 30
@@ -38,6 +41,8 @@ def _lro(n_samples, start, n_channels=3, seed=0, bursts=()):
     for window, channel, amplitude in bursts:
         first = window * WINDOW + FS
         data[first:first + 200, channel] += amplitude
+    for window, channel in nan_at:
+        data[window * WINDOW + 2500, channel] = np.nan
     rec = si.NumpyRecording(data.astype(np.float32), sampling_frequency=float(FS))
     rec = rec.rename_channels(new_channel_ids=CHANNELS[:n_channels])
     lro = LongRecordingOrganizer(item=None, recording=rec)
@@ -135,6 +140,19 @@ def test_a_recording_too_short_to_fit_gets_none(tmpdir_env, caplog):
     assert _recording_rows(war, lros[1])[COLUMN].tolist() == [None, None]
     assert all(isinstance(c, dict) for c in _recording_rows(war, lros[0])[COLUMN])
     assert "fewer than the 3 the autoreject cutoff search needs" in caplog.text
+
+
+def test_a_recording_with_a_nan_sample_gets_none_and_the_others_keep_their_flags(tmpdir_env, caplog):
+    """The detector has no rule for missing samples. Such a recording used to raise, and the animal got no WAR."""
+    lros = [_lro(10 * WINDOW, START, seed=0, bursts=[(4, 1, 3000.0)]),
+            _lro(12 * WINDOW + 700, START + datetime.timedelta(days=1), seed=1, nan_at=[(7, 2)])]
+    ao = AnimalOrganizer.from_lros(lros, animal_id="T", genotype="WT")
+    with caplog.at_level(logging.WARNING):
+        war = _windowed(ao, "serial", {"configurations": CONFIGS[:2]})
+    assert _recording_rows(war, lros[1])[COLUMN].tolist() == [None] * 12
+    expected = arf.compute_autoreject_flags(lros[0], CONFIGS[:2], window_s=WINDOW_S)
+    assert _recording_rows(war, lros[0])[COLUMN].tolist() == flag_cells(expected.flags, CONFIGS[:2])
+    assert "window 7 holds NaN or inf samples" in caplog.text and "get no autoreject flags (None)" in caplog.text
 
 
 def test_without_the_option_there_is_no_column(tmpdir_env):

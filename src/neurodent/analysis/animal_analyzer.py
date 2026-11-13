@@ -29,7 +29,12 @@ from .spike_detection import FrequencyDomainSpikeDetector
 from neurodent.results import WindowAnalysisResult, _sanitize_feature_request
 from neurodent.results import autoreject_detector as adr
 from neurodent.results.autoreject_column import flag_cells
-from .autoreject_flags import MIN_FIT_WINDOWS, compute_autoreject_flags, resolve_configurations
+from .autoreject_flags import (
+    MIN_FIT_WINDOWS,
+    NonFiniteSamplesError,
+    compute_autoreject_flags,
+    resolve_configurations,
+)
 
 try:
     import spikeinterface.preprocessing as spre
@@ -231,7 +236,10 @@ class AnimalAnalyzer:
                 ``constants.LINE_FREQ``, as the evaluated procedure does, whatever
                 ``apply_notch_filter`` says. A recording with fewer than
                 ``autoreject_flags.MIN_FIT_WINDOWS`` windows gets None in each of its rows, with a
-                warning. With ``multiprocess_mode="dask"`` and an active ``dask.distributed``
+                warning. So does a recording with a NaN or inf sample in any window, with a warning
+                naming the window: the detector has no rule for missing samples. Such a recording
+                used to raise ValueError once its features were computed, so the animal got no
+                WAR. With ``multiprocess_mode="dask"`` and an active ``dask.distributed``
                 client, chunks of windows are scored as tasks on the client, each within the
                 deadlines of ``first_batch_timeout_s``. The settings are checked before any window
                 is analysed. None or False, the default, adds no column.
@@ -558,7 +566,7 @@ class AnimalAnalyzer:
 
         Returns:
             list: One cell per window, or None per window for a recording with fewer than
-            ``MIN_FIT_WINDOWS`` windows.
+            ``MIN_FIT_WINDOWS`` windows or with NaN or inf samples in a window, with a warning.
 
         Raises:
             RuntimeError: If the flags do not cover exactly the recording's windows.
@@ -573,15 +581,21 @@ class AnimalAnalyzer:
             f"Computing autoreject flags of {len(settings['configurations'])} configurations for "
             f"{lrec.display_name}"
         )
-        result = compute_autoreject_flags(
-            lrec,
-            settings["configurations"],
-            window_s=window_s,
-            max_fit_fragments=settings["max_fit_fragments"],
-            fit_seed=settings["fit_seed"],
-            parallel=parallel,
-            first_timeout_s=first_timeout_s,
-        )
+        try:
+            result = compute_autoreject_flags(
+                lrec,
+                settings["configurations"],
+                window_s=window_s,
+                max_fit_fragments=settings["max_fit_fragments"],
+                fit_seed=settings["fit_seed"],
+                parallel=parallel,
+                first_timeout_s=first_timeout_s,
+            )
+        except NonFiniteSamplesError as e:
+            logging.warning(
+                f"No autoreject flags for {lrec.display_name}: {e}. Its rows get no autoreject flags (None)."
+            )
+            return [None] * n_windows
         if result.flags.shape[0] != n_windows:
             raise RuntimeError(
                 f"{lrec.display_name}: autoreject flags cover {result.flags.shape[0]} windows, the "

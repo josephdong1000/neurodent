@@ -55,11 +55,12 @@ def _rejection_rates():
 RR = _rejection_rates()
 
 
-def _lro(n_samples, n_channels=3, seed=0, bursts=(), start=START):
+def _lro(n_samples, n_channels=3, seed=0, bursts=(), start=START, nan_at=()):
     """An in-memory recording of noise and a 7 Hz rhythm, in uV, dated from ``start``.
 
     ``bursts`` holds ``(window, channel, amplitude)``: 200 samples of ``amplitude`` are added 1 s into
-    that window on that channel, so some windows are flagged.
+    that window on that channel, so some windows are flagged. ``nan_at`` holds ``(window, channel)``
+    cells given one NaN sample.
     """
     rng = np.random.default_rng(seed)
     t = np.arange(n_samples) / FS
@@ -68,6 +69,8 @@ def _lro(n_samples, n_channels=3, seed=0, bursts=(), start=START):
     for window, channel, amplitude in bursts:
         first = window * WINDOW + FS
         data[first:first + 200, channel] += amplitude
+    for window, channel in nan_at:
+        data[window * WINDOW + 2500, channel] = np.nan
     rec = si.NumpyRecording(data.astype(np.float32), sampling_frequency=float(FS))
     rec = rec.rename_channels(new_channel_ids=CHANNELS[:n_channels])
     lro = LongRecordingOrganizer(item=None, recording=rec)
@@ -214,6 +217,33 @@ def test_rescored_pool_windows_must_match_the_fit(monkeypatch):
     monkeypatch.setattr(adr, "build_fit_epochs", altered)
     with pytest.raises(RuntimeError, match="differ from the scores the cutoffs were fit on"):
         arf.compute_autoreject_flags(lro, CONFIGS[:3], window_s=WINDOW_S)
+
+
+@pytest.mark.parametrize("window", [13, 2], ids=["in-the-pool", "outside-the-pool"])
+def test_a_nan_sample_raises_naming_its_window_in_the_recording(window):
+    """Window 13 is row 5 of the subsampled pool, and the error names window 13; window 2 is found by the scan.
+
+    A pool window used to be named by its row in the pool.
+    """
+    lro = _lro(23 * WINDOW + 1234, nan_at=[(window, 2)])
+    assert issubclass(arf.NonFiniteSamplesError, ValueError)
+    with pytest.raises(arf.NonFiniteSamplesError, match=f"window {window} holds NaN or inf samples on channel"):
+        arf.compute_autoreject_flags(lro, CONFIGS[:2], window_s=WINDOW_S, max_fit_fragments=12)
+
+
+def test_a_nan_sample_scored_on_a_dask_client_raises_the_same_error():
+    """Window 11 is outside the pool of windows 1, 6, 8 and 9, so a chunk scored on the client finds it."""
+    from distributed import Client, LocalCluster
+
+    lro = _lro(16 * WINDOW + 99, nan_at=[(11, 1)])
+    with (
+        LocalCluster(n_workers=2, threads_per_worker=1, processes=False, dashboard_address=None) as cluster,
+        Client(cluster),
+    ):
+        with pytest.raises(arf.NonFiniteSamplesError, match="window 11 holds NaN or inf samples on channel 1"):
+            arf.compute_autoreject_flags(
+                lro, CONFIGS[:1], window_s=WINDOW_S, max_fit_fragments=4, chunk_windows=3, parallel=True
+            )
 
 
 def test_a_recording_with_fewer_windows_than_the_fit_needs_raises():

@@ -71,6 +71,10 @@ _POOL_RTOL = 1e-9
 logger = logging.getLogger(__name__)
 
 
+class NonFiniteSamplesError(ValueError):
+    """A window of the recording holds NaN or inf samples, which the autoreject detector has no rule for."""
+
+
 def resolve_configurations(configurations=None) -> list[str]:
     """Return the requested configuration names in order without repeats, checked against the grid.
 
@@ -211,8 +215,8 @@ def _score_chunk(X, groups, n_configurations, n_samples, first_window=0):
         np.ndarray: ``(n, n_configurations, C)`` scores.
 
     Raises:
-        ValueError: If a window holds NaN or inf, or has another length or other spectral bins than the
-            fits.
+        NonFiniteSamplesError: If a window holds NaN or inf.
+        ValueError: If a window has another length or other spectral bins than the fits.
     """
     X = np.asarray(X, dtype=float)  # converted once rather than for every configuration
     if X.ndim != 3 or X.shape[2] != n_samples:
@@ -220,7 +224,7 @@ def _score_chunk(X, groups, n_configurations, n_samples, first_window=0):
     finite = np.isfinite(X).all(axis=2)
     if not finite.all():
         w, c = (int(i) for i in np.argwhere(~finite)[0])
-        raise ValueError(
+        raise NonFiniteSamplesError(
             f"window {first_window + w} holds NaN or inf samples on channel {c}; the autoreject detector "
             "has no rule for missing samples"
         )
@@ -335,9 +339,11 @@ def compute_autoreject_flags(
         ``(n_configurations, n_channels)``, and what they belong to.
 
     Raises:
+        NonFiniteSamplesError: If a window holds NaN or inf samples, a ``ValueError``: a pool window
+            before the fit, named by its window index in the recording, or a window of the scan. A
+            pool window used to be named by its row in the pool, in the detector's own error.
         ValueError: On an unknown configuration, a recording with fewer than :data:`MIN_FIT_WINDOWS`
-            complete windows, a common-mode configuration with fewer than 2 channels, or a window
-            holding NaN or inf samples.
+            complete windows, or a common-mode configuration with fewer than 2 channels.
         RuntimeError: If the second read gives other channels, window lengths or samples than the pool.
         BatchTimeoutError: If a chunk scored on a client passes its deadline.
     """
@@ -356,8 +362,15 @@ def compute_autoreject_flags(
     pool = adr.build_fit_epochs(
         lro, None, fragment_len_s=window_s, max_fit_fragments=max_fit_fragments, seed=fit_seed
     )
-    fits = fit_configurations(pool.X, pool.fs, names)
     pool_indices = np.rint(pool.grid_times / window_s).astype(int)
+    finite = np.isfinite(pool.X).all(axis=2)
+    if not finite.all():
+        row, c = (int(i) for i in np.argwhere(~finite)[0])
+        raise NonFiniteSamplesError(
+            f"{lro.display_name}: window {int(pool_indices[row])} holds NaN or inf samples on channel "
+            f"{pool.channels[c]}; the autoreject detector has no rule for missing samples"
+        )
+    fits = fit_configurations(pool.X, pool.fs, names)
     pool_channels, pool_fs, n_pool = list(pool.channels), pool.fs, int(pool.X.shape[0])
     del pool  # release the pool's samples before the scan
     t_fit = time.monotonic() - t0
