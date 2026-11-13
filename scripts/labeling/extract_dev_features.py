@@ -54,6 +54,12 @@ Each finished animal is written to ``<out>.parts/`` with the parameters, input a
 matches the run is read back instead of recomputed. The outputs are always assembled from the shards in the
 cohort order, so a resumed run writes the same bytes as a fresh one.
 
+``--animals`` (added on 2026-11-12) limits a run to the named labelled animals, each of which must have a mapped
+recording in the split's ``--which`` list, and writes only their shards: it neither renames nor writes the
+outputs, and a failed animal goes to ``<out>.parts/errors-<hash of the ids>.json`` with exit 1. Several such runs
+can therefore extract the animals as parallel jobs into one ``<out>.parts/``, and a final run with ``--resume``
+and without ``--animals`` reads every shard back and writes the outputs, the same bytes as one run.
+
 The input files, the code files and the state of ``src`` are hashed when the run starts, after each animal
 and once more before the outputs are written. If any of them changed, the run stops without saving that
 animal or writing outputs, so the shards and the provenance describe the one state the run was keyed under.
@@ -826,6 +832,9 @@ def main(argv=None):
     ap.add_argument("--allow-unmapped", action="store_true",
                     help="leave out labelled recordings the recording map leaves unmapped, and every animal "
                          "with no mapped labelled recording (both listed in the provenance), instead of refusing")
+    ap.add_argument("--animals", nargs="+", default=None, metavar="ID",
+                    help="extract only these labelled animals and write just their shards to <out>.parts/, without "
+                         "the outputs; a later run with --resume and no --animals assembles the outputs")
     ap.add_argument("--resume", action="store_true",
                     help="read back each animal whose shard in <out>.parts/ was computed under this run's "
                          "parameters, inputs and code instead of recomputing it")
@@ -908,6 +917,12 @@ def main(argv=None):
         log.warning(f"no mapped labelled recording, so not extracted: {dropped_animals}")
     if not animals_wanted:
         raise SystemExit("no labelled animal has a mapped recording; nothing to extract")
+    if args.animals is not None:
+        unknown = sorted(set(args.animals) - animals_wanted)
+        if unknown:
+            raise SystemExit(f"--animals names {unknown}, which are not labelled animals with a mapped recording in "
+                             f"split['{args.which}']; refusing")
+        animals_wanted = animals_wanted & set(args.animals)
 
     # The cohort walk fixes the order the outputs are assembled in.
     plan = [(ds, a) for ds, _, _, a in C.iter_cohort_animals(args.datasets, limit_per_dataset=None, seed=args.seed)
@@ -944,7 +959,10 @@ def main(argv=None):
     parts_dir = Path(str(args.out) + ".parts")
     outputs = output_paths(args.out)
     errors_path = outputs["errors"]
-    retired = retire_outputs(outputs.values())
+    if args.animals is not None:  # shards only: the outputs belong to the run that assembles them
+        ids = hashlib.sha256("\n".join(sorted(args.animals)).encode()).hexdigest()[:12]
+        errors_path = parts_dir / f"errors-{ids}.json"
+    retired = [] if args.animals is not None else retire_outputs(outputs.values())
     if retired:
         log.warning(f"renamed an earlier run's outputs to <name>.stale: {[str(p) for p in retired]}")
     n_workers = args.workers or available_cpus()
@@ -1002,6 +1020,10 @@ def main(argv=None):
     # shards this run computed or matched are read.
     if set(plan) - done:
         raise SystemExit(f"the cohort walk did not reach {sorted(a for _, a in set(plan) - done)}; refusing")
+    if args.animals is not None:
+        print(f"wrote the shards of {len(done)} animal(s) to {parts_dir}: {sorted(a for _, a in done)}. Run again "
+              "with --resume and without --animals to assemble the outputs.")
+        return 0
     shards = [read_shard(shard_paths(parts_dir, ds, a)) for ds, a in plan]
     df, scores = (pd.concat([s[k] for s in shards if len(s[k])] or [shards[0][k]], ignore_index=True)
                   for k in (0, 1))

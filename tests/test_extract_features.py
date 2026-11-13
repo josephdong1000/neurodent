@@ -1040,6 +1040,32 @@ def test_resume_reads_matching_shards_and_writes_the_same_bytes(fake):
     assert fake.loaded[14:] == ["a1", "a2", "a3"] and fake.output_bytes() == fresh
 
 
+@pytest.mark.unit
+def test_animals_write_only_their_shards_and_resume_assembles_the_same_bytes(fake):
+    """Animals extracted by separate runs, as parallel jobs do, assemble into the bytes of one fresh run."""
+    assert fake.run("--animals", "a3") == 0
+    assert fake.run("--animals", "a1", "a2") == 0
+    assert fake.loaded == ["a3", "a1", "a2"]
+    assert not fake.out.exists() and not fake.prov_path.exists() and not fake.errors_path.exists()
+    assert not list(fake.out.parent.glob("*.stale")), "a shards-only run renames nothing"
+    assert all(EDF.shard_matches(EDF.shard_paths(fake.parts, DS, a), json.loads(
+        EDF.shard_paths(fake.parts, DS, a)["json"].read_text())["key"]) for a in ("a1", "a2", "a3"))
+
+    assert fake.run("--resume") == 0
+    assert fake.loaded == ["a3", "a1", "a2"], "the assembling run reloads nothing"
+    assert fake.provenance()["resumed_animals"] == ["a1", "a2", "a3"]
+    assembled = fake.output_bytes()
+    assert fake.run() == 0
+    assert fake.output_bytes() == assembled, "a fresh run of every animal writes the same bytes"
+
+
+@pytest.mark.unit
+def test_animals_must_be_labelled_and_mapped(fake):
+    with pytest.raises(SystemExit, match=r"--animals names \['nope'\]"):
+        fake.run("--animals", "a1", "nope")
+    assert fake.loaded == [] and not fake.parts.exists()
+
+
 def _stale(path):
     return path.with_name(path.name + ".stale")
 
