@@ -46,6 +46,7 @@ from .filters import (
     ChannelInfo,
     FilterScope,
     compute_filter_mask,
+    require_autoreject_configuration,
     require_bad_channels_dict,
     update_bad_channels_dict_from_config,
 )
@@ -111,6 +112,10 @@ class Transform(abc.ABC):
     def update_metadata(self, metadata: dict) -> dict:
         """Apply metadata mutations (animal_id, bad_channels_dict, etc.)."""
         return metadata
+
+    def rewind(self) -> None:
+        """Called before each pass over the rows. A transform that tracks its row position resets it here."""
+        return None
 
 
 # ---------------------------------------------------------------------------
@@ -278,6 +283,8 @@ class ApplyFilters(Transform):
             require_bad_channels_dict(
                 (self.filter_config["reject_channels_by_session"] or {}).get("bad_channels_dict")
             )
+        if "autoreject" in self.filter_config:
+            require_autoreject_configuration((self.filter_config["autoreject"] or {}).get("configuration"))
         self.required_columns_pass1 = tuple(sorted(cols))
         self._mask: np.ndarray | None = None
         self._row_offset = 0
@@ -293,6 +300,9 @@ class ApplyFilters(Transform):
         self._mask = self._mask & row_mask[:, np.newaxis]
         if "animalday" in df_stats.columns:
             self._animaldays = list(df_stats["animalday"].unique())
+
+    def rewind(self):
+        self._row_offset = 0
 
     def apply(self, batch_df):
         n = len(batch_df)
@@ -585,8 +595,9 @@ class LazyWindowAnalysisResult:
             LazyWindowAnalysisResult: self, for chaining.
 
         Raises:
-            ValueError: For an unknown filter, or reject_channels_by_session with no
-                ``bad_channels_dict``, here rather than when the chain runs.
+            ValueError: For an unknown filter, reject_channels_by_session with no
+                ``bad_channels_dict``, or autoreject with no ``configuration`` or on a WAR
+                without the autoreject column, here rather than when the chain runs.
         """
         if filter_config is None:
             filter_config = {
@@ -595,8 +606,43 @@ class LazyWindowAnalysisResult:
                 "low_rms": {"min_rms": DEFAULT_MIN_RMS},
                 "high_beta": {"max_beta_prop": 0.4},
             }
-        self._pending.append(ApplyFilters(filter_config, min_valid_channels))
+        transform = ApplyFilters(filter_config, min_valid_channels)
+        if "autoreject" in filter_config:
+            self._require_autoreject_column()
+        self._pending.append(transform)
         return self
+
+    def filter_autoreject(self, configuration: str) -> "LazyWindowAnalysisResult":
+        """Record :meth:`WindowAnalysisResult.filter_autoreject`, which gives the same result.
+
+        Flagged (window, channel) cells are masked as the fragment filters mask cells, with no
+        minimum of valid channels.
+
+        Args:
+            configuration (str): A name from ``autoreject_detector.grid_config_names()`` that the
+                WAR's autoreject column holds.
+
+        Returns:
+            LazyWindowAnalysisResult: self, for chaining.
+
+        Raises:
+            ValueError: If no configuration is given or the WAR has no autoreject column
+                (``constants.AUTOREJECT_COLUMN``), here rather than when the chain runs. A
+                configuration the column does not hold raises when the chain runs.
+        """
+        transform = ApplyFilters({"autoreject": {"configuration": configuration}}, min_valid_channels=0)
+        self._require_autoreject_column()
+        self._pending.append(transform)
+        return self
+
+    def _require_autoreject_column(self) -> None:
+        """Raise unless the source WAR has the autoreject column."""
+        if constants.AUTOREJECT_COLUMN not in self._available_columns:
+            raise ValueError(
+                f"the autoreject filter reads the {constants.AUTOREJECT_COLUMN!r} column, which "
+                f"{self._src_parquet} does not have; generate the WAR with "
+                "compute_windowed_analysis(autoreject=...)"
+            )
 
     def aggregate_time_windows(
         self, groupby: list[str] | str = ("animalday", "isday")
@@ -653,13 +699,11 @@ class LazyWindowAnalysisResult:
         # PASS 1 — cheap pre-scan for transforms that need cross-row state.
         pass1_ts = [t for t in self._pending if t.needs_pass1]
         if pass1_ts:
-            cols: set[str] = set()
-            for t in pass1_ts:
-                cols.update(t.required_columns_pass1)
-            cols &= self._available_columns
-            self._run_pass1(pass1_ts, list(cols), batch_size)
+            self._run_pass1(pass1_ts, batch_size)
 
         # PASS 2 — streaming apply.
+        for t in self._pending:
+            t.rewind()
         writer: pq.ParquetWriter | None = None
         target_schema: pa.Schema | None = None
         out_encoded_cols: list[str] | None = None
@@ -744,56 +788,47 @@ class LazyWindowAnalysisResult:
     def _run_pass1(
         self,
         pass1_ts: list[Transform],
-        load_cols: list[str],
         batch_size: int,
     ) -> None:
-        """Stream the cheap columns once to build per-transform cross-row state.
+        """Stream the cheap columns to build each pass-1 transform's cross-row state, in chain order.
 
-        For chained transforms (e.g. ``Reorder → ApplyFilters``), each
-        pass1-eligible transform needs its cheap columns *as they would
-        appear after the preceding pass-through transforms have run*. The
-        engine reads each batch with the union of pass-1 columns, then
-        replays the preceding pass-through transforms on the slice before
-        accumulating into per-transform stats DataFrames.
+        Each pass-1 transform needs its cheap columns *as they would appear after the
+        preceding transforms have run*. Its columns are read in batches, the preceding
+        pass-through transforms are replayed on each batch, and the batches are joined into
+        the stats its ``pass1`` receives. A preceding transform that needs pass 1 itself, such
+        as an earlier ``ApplyFilters``, has had its pass 1 by then, so it can be replayed;
+        each pass-1 transform therefore gets a read of its own, and every transform is
+        rewound before each read. All pass-1 transforms used to share one read, with every
+        replay run before any pass 1, so a chain with two ``ApplyFilters`` (such as
+        ``apply_filters`` then ``filter_autoreject``) raised TypeError.
         """
         from .window_analysis_result import WindowAnalysisResult
 
-        if not load_cols:
-            for t in pass1_ts:
-                t.pass1(pd.DataFrame())
-            return
-
-        # Map each pass1 transform to its preceding pass-through transforms
-        # (drop aggregating transforms — they don't shape per-row state).
-        pre_for: dict[int, list[Transform]] = {}
         for t in pass1_ts:
             idx = self._pending.index(t)
-            pre_for[id(t)] = [
-                p for p in self._pending[:idx] if not p.is_aggregating
-            ]
-
-        pq_file = pq.ParquetFile(self._src_parquet)
-        encoded_in_load = [c for c in self._encoded_columns if c in load_cols]
-        chunks_for: dict[int, list[pd.DataFrame]] = {id(t): [] for t in pass1_ts}
-        for batch in pq_file.iter_batches(batch_size=batch_size, columns=load_cols):
-            df = batch.to_pandas(self_destruct=True, split_blocks=True)
-            if encoded_in_load:
-                df = WindowAnalysisResult._decode_df_from_parquet(
-                    df, encoded_in_load, encoding_version=self._encoding_version
-                )
-            # Replay preceding pass-through transforms per pass1 target.  Each
-            # target gets its own copy because transforms may mutate cells.
-            for t in pass1_ts:
-                df_for_t = df.copy() if pre_for[id(t)] else df
-                for pre in pre_for[id(t)]:
-                    df_for_t = pre.apply(df_for_t)
-                chunks_for[id(t)].append(df_for_t)
-        for t in pass1_ts:
-            df_stats = (
-                pd.concat(chunks_for[id(t)], ignore_index=True)
-                if chunks_for[id(t)]
-                else pd.DataFrame()
-            )
+            # Drop aggregating transforms — they don't shape per-row state.
+            pre = [p for p in self._pending[:idx] if not p.is_aggregating]
+            load_cols = sorted(set(t.required_columns_pass1) & self._available_columns)
+            if not load_cols:
+                t.pass1(pd.DataFrame())
+                continue
+            for p in self._pending:
+                p.rewind()
+            pq_file = pq.ParquetFile(self._src_parquet)
+            encoded_in_load = [c for c in self._encoded_columns if c in load_cols]
+            chunks: list[pd.DataFrame] = []
+            for batch in pq_file.iter_batches(batch_size=batch_size, columns=load_cols):
+                df = batch.to_pandas(self_destruct=True, split_blocks=True)
+                if encoded_in_load:
+                    df = WindowAnalysisResult._decode_df_from_parquet(
+                        df, encoded_in_load, encoding_version=self._encoding_version
+                    )
+                for p in pre:
+                    df = p.apply(df)
+                chunks.append(df)
+            del pq_file
+            df_stats = pd.concat(chunks, ignore_index=True) if chunks else pd.DataFrame()
+            del chunks
             t.pass1(df_stats)
-        del df_stats
-        gc.collect()
+            del df_stats
+            gc.collect()

@@ -169,10 +169,36 @@ properties:
               type: number
             minItems: 2
             maxItems: 2
+      autoreject_filter:
+        type: object
+        description: >-
+          The autoreject configuration war_fragment_filtering applies after the fragment filters
+          (F or A), read from the WARs' autoreject column. A sibling of fragment_filter_config
+          rather than an entry of it, because the evaluation's settings reader
+          (scripts/labeling/select_detectors.py) refuses fragment_filter_config entries other than
+          the four fragment filters.
+        additionalProperties: false
+        properties:
+          configuration:
+            description: >-
+              A name from autoreject_detector.grid_config_names() that the WARs store; null
+              leaves autoreject off and the outputs as they were.
+            type: ["string", "null"]
       channel_filter_config:
         type: object
         description: Channel filtering configurations
         properties:
+          manual:
+            type: object
+            description: Manual bad channel lists (the dataset config's bad_channels) and global rejections
+            properties:
+              autoreject_mode:
+                type: string
+                enum: ["add", "replace"]
+                description: >-
+                  "add" (the default) applies the dataset config's bad_channels lists on top of
+                  the autoreject flags (F or M or A); "replace" leaves them out (F or A) and needs
+                  autoreject_filter.configuration.
           lof:
             type: object
             description: LOF-based bad channel detection parameters

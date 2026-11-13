@@ -6,6 +6,13 @@ WAR Channel Filtering Script
 This script applies channel-level filtering to fragment-filtered WARs.
 Supports both manual bad channel lists and LOF-based filtering.
 
+The manual branch reads ``analysis.channel_filter_config.manual.autoreject_mode``. "add", the
+default, applies the dataset config's bad_channels lists as before, on top of the autoreject flags
+that war_fragment_filtering masked when ``analysis.autoreject_filter.configuration`` is set (F or M
+or A). "replace" leaves those lists out, so the autoreject flags take their place (F or A); it
+needs the autoreject configuration, since without it nothing would take their place. The global
+reject_channels list and the minimum of valid channels apply in both modes.
+
 Input: Fragment-filtered WARs (temporal artifacts already removed)
 Output: Channel-filtered WARs ready for flattening
 """
@@ -79,11 +86,27 @@ def main():
         filter_config["reject_channels"] = {"bad_channels": bad_channels}
 
         if filter_type == "manual":
-            # Per-session bad channels declared in the dataset config are ALWAYS applied
-            # (empty dict = no-op); there is no on/off toggle. The global reject_channels
-            # read above applies on top of these.
+            autoreject_mode = channel_filter_config.get("autoreject_mode", "add")
+            autoreject_configuration = (config["analysis"].get("autoreject_filter") or {}).get("configuration")
+            if autoreject_mode not in ("add", "replace"):
+                raise ValueError(f"autoreject_mode must be 'add' or 'replace', got {autoreject_mode!r}")
+            if autoreject_mode == "replace" and autoreject_configuration is None:
+                raise ValueError(
+                    "channel_filter_config.manual.autoreject_mode 'replace' leaves out the dataset config's "
+                    "bad_channels lists in favour of the autoreject flags, but analysis.autoreject_filter."
+                    "configuration is null, so nothing would take their place"
+                )
+            logger.info(
+                f"{filter_type} - autoreject_mode: {autoreject_mode}, autoreject configuration: "
+                f"{autoreject_configuration}"
+            )
+            # In add mode the per-session bad channels declared in the dataset config are always
+            # applied (empty dict = no-op). In replace mode they are left out, "_all" included. The
+            # global reject_channels read above applies on top of these in both modes.
             samples_bad_channels = samples_config.get("bad_channels", {})
-            bad_channels_dict_manual = samples_bad_channels.get(animal_id, {})
+            bad_channels_dict_manual = (
+                samples_bad_channels.get(animal_id, {}) if autoreject_mode == "add" else {}
+            )
             # Expand "_all" key: merge into every other session entry
             if "_all" in bad_channels_dict_manual:
                 all_bad = bad_channels_dict_manual.pop("_all")

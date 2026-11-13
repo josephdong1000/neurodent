@@ -6,6 +6,13 @@ WAR Fragment Filtering Script
 This script applies fragment-level filtering to standardized WARs.
 Only applies fragment filters (temporal artifact removal), not channel filtering.
 
+The filters of ``analysis.fragment_filter_config`` run first, with their minimum of 3 valid
+channels per window. When ``analysis.autoreject_filter.configuration`` names an autoreject
+configuration, the cells it flags in the WAR's autoreject column are masked next, with no minimum
+of valid channels of their own, so a cell is kept when neither the fragment filters (F) nor the
+configuration (A) reject it: F or A, the combination the evaluation scores
+(``scripts/labeling/select_detectors.py``). Null, the default, leaves the output as it was.
+
 Input: Standardized WARs (channel reordering/padding already applied)
 Output: Fragment-filtered WARs (ready for channel filtering)
 """
@@ -58,6 +65,8 @@ def main():
     try:
         fragment_filter_config = config["analysis"]["fragment_filter_config"].copy()
         logger.info(f"Fragment filter configuration: {fragment_filter_config}")
+        autoreject_configuration = (config["analysis"].get("autoreject_filter") or {}).get("configuration")
+        logger.info(f"Autoreject configuration: {autoreject_configuration} (None leaves autoreject off)")
 
         src_filename = Path(war_parquet_name).stem
         dst_filename = Path(output_war_parquet).stem
@@ -68,6 +77,9 @@ def main():
             input_war_dir, filename=src_filename
         )
         war.apply_filters(filter_config=fragment_filter_config, min_valid_channels=3)
+        if autoreject_configuration is not None:
+            # After the fragment filters, with no minimum of valid channels of its own: F or A
+            war.filter_autoreject(autoreject_configuration)
         war.save_parquet_and_json(
             Path(output_war_parquet).parent, filename=dst_filename
         )

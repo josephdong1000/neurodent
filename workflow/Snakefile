@@ -19,6 +19,7 @@ import glob
 
 # Import workflow utilities
 from neurodent.workflow.utils import analysis_config, deep_merge_dict, merge_dataset_config, expand_animals_config, format_config_value, load_samples_config, resolve_samples_config
+from neurodent.workflow.utils import check_autoreject_config
 from neurodent.workflow.utils import rule_resources
 from neurodent.workflow.utils import format_exclusion_summary, quality_filter_outcome
 from snakemake.logging import logger
@@ -64,6 +65,8 @@ else:
 # Configuration validation (run after dataset config is merged)
 from snakemake.utils import validate
 validate(config, schema="schemas/config.schema.yaml")
+# Autoreject settings that span sections, which the schema cannot check
+check_autoreject_config(config)
 
 
 # Load sample definitions

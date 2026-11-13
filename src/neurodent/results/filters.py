@@ -24,7 +24,9 @@ import pandas as pd
 from scipy.ndimage import binary_closing, binary_opening
 from scipy.stats import zscore
 
+from neurodent import constants
 from neurodent.core.utils import resolve_channel
+from .autoreject_column import flag_mask
 from .feature_utils import extract_linear_array
 
 
@@ -35,6 +37,7 @@ __all__ = [
     "FilterSpec",
     "compute_filter_mask",
     "register_filter",
+    "require_autoreject_configuration",
     "require_bad_channels_dict",
     "required_columns_for_config",
     "update_bad_channels_dict_from_config",
@@ -288,6 +291,40 @@ def _filter_reject_channels_by_session(
     return mask
 
 
+def require_autoreject_configuration(configuration) -> None:
+    """Refuse an autoreject filter that was given no configuration.
+
+    Raises:
+        ValueError: If ``configuration`` is None.
+    """
+    if configuration is None:
+        raise ValueError(
+            "the autoreject filter needs a configuration, a name from "
+            "autoreject_detector.grid_config_names() that the WAR's autoreject column holds"
+        )
+
+
+def _filter_autoreject(
+    df_stats: pd.DataFrame,
+    channel_info: ChannelInfo,
+    n_windows: int,
+    *,
+    configuration: str | None = None,
+    **_kwargs: Any,
+) -> np.ndarray:
+    """Keep the cells the autoreject configuration does not flag, from the WAR's autoreject column."""
+    require_autoreject_configuration(configuration)
+    if constants.AUTOREJECT_COLUMN not in df_stats.columns:
+        raise ValueError(
+            f"the autoreject filter reads the {constants.AUTOREJECT_COLUMN!r} column, which this WAR does not "
+            "have; generate the WAR with compute_windowed_analysis(autoreject=...)"
+        )
+    flags = flag_mask(df_stats[constants.AUTOREJECT_COLUMN], configuration, len(channel_info.channel_names))
+    if flags.shape[0] != n_windows:
+        raise ValueError(f"the autoreject column has {flags.shape[0]} rows, expected {n_windows}")
+    return ~flags
+
+
 def _filter_morphological_smoothing(
     filter_mask: np.ndarray,
     df_stats: pd.DataFrame,
@@ -354,6 +391,12 @@ register_filter(FilterSpec(
     required_columns=("animalday",),
     scope=FilterScope.PER_ROW,
     apply=_filter_reject_channels_by_session,
+))
+register_filter(FilterSpec(
+    name="autoreject",
+    required_columns=(constants.AUTOREJECT_COLUMN,),
+    scope=FilterScope.PER_ROW,
+    apply=_filter_autoreject,
 ))
 register_filter(FilterSpec(
     name="morphological_smoothing",

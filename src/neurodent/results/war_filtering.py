@@ -31,6 +31,7 @@ _WRAPPER_METHOD_NAMES: dict[str, str] = {
     "reject_channels": "get_filter_reject_channels",
     "reject_channels_by_session": "get_filter_reject_channels_by_recording_session",
     "morphological_smoothing": "get_filter_morphological_smoothing",
+    "autoreject": "get_filter_autoreject",
 }
 
 class WARFilterMixin:
@@ -196,6 +197,28 @@ class WARFilterMixin:
             )
         return mask
 
+    def get_filter_autoreject(self, *, configuration: str = None, **kwargs) -> np.ndarray:
+        """Filter windows and channels the adapted autoreject detector flags.
+
+        Reads the WAR's autoreject column (``constants.AUTOREJECT_COLUMN``), which
+        ``AnimalAnalyzer.compute_windowed_analysis(autoreject=...)`` adds. A row holding None,
+        from a recording the detector could not be fit on, is kept on every channel.
+
+        Args:
+            configuration (str): A name from ``autoreject_detector.grid_config_names()`` that
+                the column holds.
+
+        Returns:
+            np.ndarray: Boolean array of shape (M fragments, N channels). True = keep window, False = remove window
+
+        Raises:
+            ValueError: If no configuration is given, the WAR has no autoreject column, or the
+                column does not hold the configuration.
+        """
+        return FILTER_REGISTRY["autoreject"].apply(
+            self.result, self._channel_info(), len(self.result), configuration=configuration
+        )
+
     def get_filter_morphological_smoothing(
         self, filter_mask: np.ndarray, *, smoothing_seconds: float, **kwargs
     ) -> np.ndarray:
@@ -348,6 +371,28 @@ class WARFilterMixin:
         mask = self.get_filter_high_beta(max_beta_prop=max_beta_prop)
         return self._create_filtered_copy(mask, filter_name="high_beta")
 
+    def filter_autoreject(self, configuration: str) -> "WindowAnalysisResult":
+        """Mask the windows and channels an autoreject configuration flags.
+
+        Each flagged (window, channel) cell is masked the way the fragment filters mask cells:
+        every feature's value there becomes NaN. No minimum of valid channels is applied, as with
+        the other single-filter methods; pass ``{"autoreject": {"configuration": ...}}`` to
+        :meth:`apply_filters` to apply one. The autoreject column itself is kept.
+
+        Args:
+            configuration (str): A name from ``autoreject_detector.grid_config_names()`` that the
+                WAR's autoreject column holds.
+
+        Returns:
+            WindowAnalysisResult: New filtered instance
+
+        Raises:
+            ValueError: If the WAR has no autoreject column (``constants.AUTOREJECT_COLUMN``),
+                or the column does not hold the configuration.
+        """
+        mask = self.get_filter_autoreject(configuration=configuration)
+        return self._create_filtered_copy(mask, filter_name=f"autoreject {configuration}")
+
     def filter_reject_channels(
         self, bad_channels: list[str], use_abbrevs: bool = None
     ) -> "WindowAnalysisResult":
@@ -434,9 +479,11 @@ class WARFilterMixin:
         Args:
             filter_config (dict, optional): Dictionary of filter names and parameters.
                 Available filters: 'logrms_range', 'high_rms', 'low_rms', 'high_beta',
-                'reject_channels', 'reject_channels_by_session', 'morphological_smoothing'.
-                'reject_channels_by_session' needs a ``bad_channels_dict`` and masks only
-                those channels. Defaults to logrms_range, high_rms, low_rms and high_beta. The
+                'reject_channels', 'reject_channels_by_session', 'autoreject',
+                'morphological_smoothing'. 'reject_channels_by_session' needs a
+                ``bad_channels_dict`` and masks only those channels. 'autoreject' needs a
+                ``configuration`` and masks the cells it flags in the WAR's autoreject column
+                (see :meth:`filter_autoreject`). Defaults to logrms_range, high_rms, low_rms and high_beta. The
                 default used to include 'reject_channels_by_session' with no dict, which masked
                 the WAR's stored bad_channels_dict here and nothing in
                 ``LazyWindowAnalysisResult.apply_filters``.
@@ -447,8 +494,9 @@ class WARFilterMixin:
             WindowAnalysisResult: New filtered instance
 
         Raises:
-            ValueError: For an unknown filter, or 'reject_channels_by_session' with no
-                ``bad_channels_dict``.
+            ValueError: For an unknown filter, 'reject_channels_by_session' with no
+                ``bad_channels_dict``, or 'autoreject' with no ``configuration`` or on a WAR
+                without the autoreject column.
 
         Examples:
             >>> config = {

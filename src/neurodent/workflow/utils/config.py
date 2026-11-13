@@ -326,6 +326,41 @@ def analysis_config(config: dict) -> dict:
     }
 
 
+def check_autoreject_config(config: dict) -> None:
+    """Refuse autoreject settings the pipeline cannot run, when the Snakefile loads the config.
+
+    ``analysis.autoreject_filter.configuration`` must be null or a name from
+    ``autoreject_detector.grid_config_names()``. ``analysis.channel_filter_config.manual.autoreject_mode``
+    "replace" leaves out the dataset config's bad_channels lists in favour of the autoreject flags,
+    so it needs that configuration. Checking here makes a dry run refuse what war_fragment_filtering
+    or war_channel_filtering_manual would refuse later.
+
+    Args:
+        config (dict): The merged pipeline config.
+
+    Raises:
+        ValueError: If the configuration is not in the grid, or replace mode has no configuration.
+    """
+    analysis = config.get("analysis") or {}
+    configuration = (analysis.get("autoreject_filter") or {}).get("configuration")
+    manual = (analysis.get("channel_filter_config") or {}).get("manual") or {}
+    mode = manual.get("autoreject_mode", "add")
+    if configuration is not None:
+        from neurodent.results.autoreject_detector import grid_config_names
+
+        if configuration not in grid_config_names():
+            raise ValueError(
+                f"analysis.autoreject_filter.configuration {configuration!r} is not an autoreject "
+                "configuration; choose one from autoreject_detector.grid_config_names()"
+            )
+    if mode == "replace" and configuration is None:
+        raise ValueError(
+            "analysis.channel_filter_config.manual.autoreject_mode 'replace' leaves out the dataset "
+            "config's bad_channels lists in favour of the autoreject flags, so it needs "
+            "analysis.autoreject_filter.configuration"
+        )
+
+
 def enumerate_cohort(samples_config: dict) -> list:
     """Return the ordered, de-duplicated list of animal ids in a samples config.
 

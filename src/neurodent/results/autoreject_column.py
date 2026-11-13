@@ -21,6 +21,8 @@ from __future__ import annotations
 
 import numpy as np
 
+from neurodent import constants
+
 
 def flag_cells(flags: np.ndarray, configurations: list) -> list:
     """Return the column's cells for a recording's flags.
@@ -74,4 +76,41 @@ def reorder_pad_cells(cells, channel_map: dict, source_channels: list, n_target:
                 row[dst] = bool(flags[src])
             new[name] = row
         out.append(new)
+    return out
+
+
+def flag_mask(cells, configuration: str, n_channels: int) -> np.ndarray:
+    """Return one configuration's flags as a ``(W, C)`` bool array, True where the window is flagged.
+
+    A None cell, a recording the detector could not be fit on, flags nothing.
+
+    Args:
+        cells: The column's cells, dicts or None.
+        configuration (str): The configuration whose flags to take.
+        n_channels (int): Channels of the WAR.
+
+    Returns:
+        np.ndarray: ``(len(cells), n_channels)`` bool.
+
+    Raises:
+        ValueError: If a cell lacks the configuration, naming the configurations the column holds, or
+            its flags are not one per channel.
+    """
+    cells = list(cells)
+    out = np.zeros((len(cells), n_channels), dtype=bool)
+    for i, cell in enumerate(cells):
+        if not isinstance(cell, dict):
+            continue
+        if configuration not in cell:
+            raise ValueError(
+                f"the {constants.AUTOREJECT_COLUMN!r} column holds no configuration {configuration!r}; it holds "
+                f"{sorted(cell)}"
+            )
+        flags = cell[configuration]
+        if len(flags) != n_channels:
+            raise ValueError(
+                f"row {i} of the {constants.AUTOREJECT_COLUMN!r} column has {len(flags)} flags for "
+                f"{configuration!r}, the WAR has {n_channels} channels"
+            )
+        out[i] = flags
     return out
