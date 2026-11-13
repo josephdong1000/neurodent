@@ -5,14 +5,16 @@ This is the only script that compares test labels with a detector. It needs:
 
 - the test parquet from ``extract_dev_features.py --which test`` and its provenance file;
 - the dev selection JSON from ``select_detectors.py``, whose autoreject configuration k
-  (``pick.autoreject_config``) and F, L and M settings are applied unchanged.
+  (``pick.autoreject_config``), F, L and M settings and T's deployed thresholds (``tuned_filters.thresholds``,
+  added on 2026-11-12) are applied unchanged.
 
 It refuses to run when:
 
 - the output exists, or ``<pick>.test_scored`` or ``<features>.test_scored`` does: the test split is scored
   once, and a run claims all three before it compares any label. An empty output means a run started;
 - the selection JSON is missing, is not JSON, or lacks ``pick.autoreject_config`` naming a grid
-  configuration, the F, L and M settings, or the dev features' provenance;
+  configuration, the F, L and M settings, T's thresholds (a finite value for each of
+  ``select_detectors.TUNED_THRESHOLDS``), or the dev features' provenance;
 - the sha256 of a file in ``select_detectors.SCORING_CODE`` differs from the selection's record of it
   (``provenance.code``): select_detectors.py and report_event_cells.py as imported here, and this file;
 - the test provenance records ``outputs.features.sha256`` and it differs from the test parquet's;
@@ -37,10 +39,11 @@ It refuses to run when:
 
 Every check runs, and F, L, M and the combinations' rejections are computed, before the claim. Scored once on
 the test cells: today (F or M), replace(k) (F or A(k)), add(k) (F or M or A(k)), lof_branch (F or L), A(k)
-alone, F alone and M alone (on the cells whose recording has a config list), each with pooled precision,
+alone, F alone, M alone (on the cells whose recording has a config list) and tuned_filters (T, F and L at the
+selection's tuned thresholds), each with pooled precision,
 recall, F1, Cohen's kappa, tp, fp, fn, tn and flag rate, a 95 percent F1 interval from a bootstrap over test
 ``cv_group``, and the same metrics per dataset, cv_group, animal, isday and genotype; the paired F1 differences
-replace(k) minus today and add(k) minus today with their intervals. All of it is scored against the majority
+replace(k) minus today, add(k) minus today and tuned_filters minus today with their intervals. All of it is scored against the majority
 consensus, the primary rule, and again against the any and unanimous consensus of the cells' rater categories
 (``select_detectors.rule_labels``), under each combination's ``alongside``. Also reported: rejection rates per
 rater-category pattern for every combination, and the raters' pairwise agreement on the test cells. The output
@@ -143,7 +146,7 @@ def read_pick(path):
 
     Raises:
         SystemExit: If the file is missing or not JSON, or lacks ``pick.autoreject_config`` naming a grid
-            configuration, the F, L and M settings, or the dev features' provenance.
+            configuration, the F, L and M settings, T's thresholds, or the dev features' provenance.
     """
     path = Path(path)
     if not path.exists():
@@ -162,6 +165,7 @@ def read_pick(path):
     missing = [key for key in SD.SETTINGS_KEYS if not isinstance(settings, dict) or key not in settings]
     if missing:
         raise SystemExit(f"{path} lacks the settings {missing}; refusing")
+    SD.selection_thresholds(selection, path)
     features = selection.get("features")
     if not isinstance(features, dict) or not features.get("provenance"):
         raise SystemExit(f"{path} lacks the dev features' provenance; refusing")
@@ -250,7 +254,8 @@ def main(argv=None):
     problem = SD.config_problem(args.config, test_prov, "test", datasets)
     if problem:
         raise SystemExit(problem)
-    members, audits = SD.member_masks(df, settings, test_prov)
+    thresholds = SD.selection_thresholds(selection, args.pick)
+    members, audits = SD.member_masks(df, settings, test_prov, tuned=thresholds)
     preds = SD.combination_preds(members, SD.mask_pred(df, k))
     cells = SD.combination_cells(df)
 
@@ -269,6 +274,7 @@ def main(argv=None):
                  "dev_replace_f1": selection["pick"].get("replace_f1"),
                  "tie_broken": selection["pick"].get("tie_broken")},
         "settings": settings,
+        "tuned_filters": {"thresholds": thresholds},
         "member_masks": audits,
         "combinations": combos,
         "event_cells": EV.event_table(df, preds, cells).to_dict("records"),

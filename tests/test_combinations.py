@@ -882,13 +882,15 @@ def test_config_list_columns_are_metadata_and_never_ranked():
 
 
 def test_combinations_reject_where_any_member_rejects():
-    members = {"F": np.array([1, 0, 0, 0, 0]), "L": np.array([0, 1, 0, 0, 0]), "M": np.array([0, 0, 1, 0, 0])}
-    preds = SD.combination_preds(members, np.array([0, 0, 0, 1, 0]))
+    members = {"F": np.array([1, 0, 0, 0, 0, 0]), "L": np.array([0, 1, 0, 0, 0, 0]),
+               "M": np.array([0, 0, 1, 0, 0, 0]), "T": np.array([0, 0, 0, 0, 0, 1])}
+    preds = SD.combination_preds(members, np.array([0, 0, 0, 1, 0, 0]))
     assert {k: v.tolist() for k, v in preds.items()} == {
-        "today": [1, 0, 1, 0, 0], "replace": [1, 0, 0, 1, 0], "add": [1, 0, 1, 1, 0], "lof_branch": [1, 1, 0, 0, 0],
-        "autoreject_alone": [0, 0, 0, 1, 0], "filters_alone": [1, 0, 0, 0, 0], "config_lists_alone": [0, 0, 1, 0, 0]}
+        "today": [1, 0, 1, 0, 0, 0], "replace": [1, 0, 0, 1, 0, 0], "add": [1, 0, 1, 1, 0, 0],
+        "lof_branch": [1, 1, 0, 0, 0, 0], "autoreject_alone": [0, 0, 0, 1, 0, 0], "filters_alone": [1, 0, 0, 0, 0, 0],
+        "config_lists_alone": [0, 0, 1, 0, 0, 0], "tuned_filters": [0, 0, 0, 0, 0, 1]}
     assert list(preds) == ["today", "replace", "add", "lof_branch", "autoreject_alone", "filters_alone",
-                           "config_lists_alone"]
+                           "config_lists_alone", "tuned_filters"]
 
 
 def _grid_frame(y, columns):
@@ -1011,11 +1013,11 @@ def test_metrics_agree_with_sklearn():
 
 def _members(df):
     """F flags nothing, M flags the clean cells of g1 and L those of g2: today and lof_branch each fall short of
-    replace in a group."""
+    replace in a group. T flags exactly the artifacts."""
     zero = np.zeros(len(df), int)
     clean = (df["y"] == 0).to_numpy()
     return {"F": zero, "M": (clean & (df["cv_group"] == "g1").to_numpy()).astype(int),
-            "L": (clean & (df["cv_group"] == "g2").to_numpy()).astype(int)}
+            "L": (clean & (df["cv_group"] == "g2").to_numpy()).astype(int), "T": df["y"].to_numpy()}
 
 
 def _alongside(df, seed=6):
@@ -1086,7 +1088,8 @@ def test_score_combinations_scores_every_rule_alongside():
 
 def test_paired_difference_of_identical_combinations_is_zero():
     df = _cohort()
-    members = {"F": df["y"].to_numpy(), "L": np.zeros(len(df), int), "M": np.zeros(len(df), int)}
+    members = {"F": df["y"].to_numpy(), "L": np.zeros(len(df), int), "M": np.zeros(len(df), int),
+               "T": np.zeros(len(df), int)}
     combos = SD.score_combinations(df, SD.combination_preds(members, np.zeros(len(df), int)), boot=200)
     d = combos["replace"]["minus_today"]
     assert d["f1_difference"] == 0 and d["ci95"][0] <= 0 <= d["ci95"][1]

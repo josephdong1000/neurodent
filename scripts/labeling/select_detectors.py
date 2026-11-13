@@ -32,8 +32,18 @@ assumed for a channel of the recording every rater abstained on, whose scores th
 count the decisions that rest on the assumption.
 
 A combination rejects a cell when any member does: today = F or M, the manual branch; replace(k) = F or A(k);
-add(k) = F or M or A(k); lof_branch = F or L, the LOF branch, as a reference; A(k) alone; F alone; and M
-alone, scored only on cells whose recording has a list.
+add(k) = F or M or A(k); lof_branch = F or L, the LOF branch, as a reference; A(k) alone; F alone; M
+alone, scored only on cells whose recording has a list; and tuned_filters = T.
+
+T (the amendment of 2026-11-12) is F and L together, as above, with their five thresholds tuned on dev:
+max_rms, min_rms, z_range, max_beta_prop and reject_lof_threshold (``TUNED_THRESHOLDS``). They are tuned
+together to maximize T's F1 against the majority consensus by coordinate ascent (:func:`tune_thresholds`):
+starting at the config values, in that order, each threshold takes the candidate that gives T the highest F1
+while the other four stay fixed, in rounds until a round changes nothing, at most 10. A threshold's candidates
+are its config value and the 1st to 99th percentiles of the per-cell score it acts on over the cells it is
+tuned on. A tie keeps the current value, and otherwise goes to the lower candidate. The deployed thresholds are
+tuned on all dev cells. T takes no part in choosing k. Its out-of-fold F1 is reported by leave-one-group-out and
+leave-one-dataset-out, the thresholds tuned on the training part and applied to the held-out part.
 
 Ground truth: the majority consensus y is the primary rule and the only one the selection uses. The any and
 unanimous consensus of each cell are computed from its ``cat_<rater>`` columns with the vote mapping and the
@@ -42,15 +52,15 @@ combination is scored against them alongside. The run refuses a y that is not th
 columns.
 
 Selection: k is the configuration with the highest replace(k) F1 over all dev cells, to 4 decimals; ties go
-to the earlier configuration in ``adr.grid_config_names()`` order. Nothing else is tuned. Nested
+to the earlier configuration in ``adr.grid_config_names()`` order. Nothing else enters the choice. Nested
 leave-one-group-out (``cv_group``) and leave-one-dataset-out runs repeat the choice inside each outer training
 part, predict the held-out part with replace(k) and pool the held-out predictions. A run the cells cannot
 support (one dataset, or one cv_group) is recorded as not run, with its reason under ``not_run``.
 
 Every combination gets, under each rule, pooled precision, recall, F1, Cohen's kappa, tp, fp, fn, tn and flag
 rate; a 95 percent F1 interval from a bootstrap over ``cv_group`` (BCa, percentile when BCa is undefined); and
-the same metrics per dataset, cv_group, animal, isday and genotype. replace(k) and add(k) also get their paired
-F1 difference from today with its interval, under each rule.
+the same metrics per dataset, cv_group, animal, isday and genotype. replace(k), add(k) and tuned_filters
+also get their paired F1 difference from today with its interval, under each rule.
 
 The ranking of the 43 single detectors (5 filters with thresholds tuned on dev labels, then the grid's masks)
 and its nested runs are kept under ``diagnostic``; they decide nothing. The ranking needs two cv_groups, and
@@ -70,7 +80,8 @@ settings, each dataset's canonical channels and the config's sha256), ``member_m
 what F, L and M reject, their audits, the standardized channels each recording lacks and its own channels it
 has no cell on),
 ``combinations`` (majority metrics at the top of each entry, the any and unanimous ones under ``alongside``),
-``nested_replace_logo``, ``nested_replace_lodo``, ``diagnostic``, ``rater_agreement``, ``features`` (the features'
+``nested_replace_logo``, ``nested_replace_lodo``, ``tuned_filters`` (T's deployed thresholds, the config values
+it started from, its tuning record and its two nested runs), ``diagnostic``, ``rater_agreement``, ``features`` (the features'
 path, sha256 and provenance) and ``provenance``, whose ``code`` also records the sha256 of every file in
 ``SCORING_CODE``, which ``score_test.py`` requires to be unchanged.
 
@@ -79,6 +90,7 @@ path, sha256 and provenance) and ``provenance``, whose ``code`` also records the
 """
 
 import argparse
+import copy
 import hashlib
 import inspect
 import json
@@ -148,11 +160,24 @@ COMBINATIONS = {
     "autoreject_alone": ("A",),
     "filters_alone": ("F",),
     "config_lists_alone": ("M",),
+    "tuned_filters": ("T",),
 }
 # The features' provenance records the extraction writes for each recording, which F, L and M read.
 RECORDING_RECORDS = ("recording_channels", "config_list_by_recording")
 # Combination: the combination its paired F1 difference is taken from.
-PAIRED = {"replace": "today", "add": "today"}
+PAIRED = {"replace": "today", "add": "today", "tuned_filters": "today"}
+# T's thresholds, in tuning order: (name, settings section, threshold parameter, per-cell score it acts on). The
+# amendment of 2026-11-12 tunes them together; see tune_thresholds.
+TUNED_THRESHOLDS = (
+    ("high_rms", "fragment_filters", "max_rms", "rms"),
+    ("low_rms", "fragment_filters", "min_rms", "rms"),
+    ("logrms_range", "fragment_filters", "z_range", "logrmsz_abs"),
+    ("high_beta", "fragment_filters", "max_beta_prop", "beta_wmax"),
+    ("lof", "lof", "reject_lof_threshold", "lof"),
+)
+# A threshold's candidates are its config value and these percentiles of its per-cell score.
+TUNE_PERCENTILES = np.arange(1, 100)
+TUNE_MAX_ROUNDS = 10
 # Output key: column the scores are broken down by.
 BREAKDOWNS = {"per_dataset": "dataset", "per_cv_group": GROUP_COL, "per_animal": "animal", "per_isday": "isday",
               "per_genotype": "genotype"}
@@ -890,16 +915,145 @@ def list_reject(df, settings, recordings):
     return out.astype(int), audit
 
 
-def member_masks(df, settings, prov):
-    """Return F, L and M per cell and their audits.
+def config_thresholds(settings):
+    """Return T's five thresholds at their settings, ``{name: value}`` in ``TUNED_THRESHOLDS`` order.
+
+    Raises:
+        SystemExit: If the settings lack a filter or threshold that T tunes.
+    """
+    out = {}
+    for name, section, param, _ in TUNED_THRESHOLDS:
+        values = settings["fragment_filters"].get(name) if section == "fragment_filters" else settings.get(section)
+        if not isinstance(values, dict) or param not in values:
+            raise SystemExit(f"the settings lack {name} {param}, which T tunes; refusing")
+        out[name] = float(values[param])
+    return out
+
+
+def tuned_settings(settings, thresholds):
+    """Return a copy of ``settings`` with T's five thresholds in place of the config values."""
+    out = copy.deepcopy(settings)
+    for name, section, param, _ in TUNED_THRESHOLDS:
+        target = out["fragment_filters"][name] if section == "fragment_filters" else out[section]
+        target[param] = float(thresholds[name])
+    return out
+
+
+def tuned_reject(df, settings, recordings, thresholds):
+    """Return T at ``thresholds``: 0/1 per cell, rejected where F or L rejects, each with those thresholds.
+
+    Args:
+        df: Cells with the member columns.
+        settings: Output of :func:`load_settings`.
+        recordings: Output of :func:`recorded_channels` for the recordings of ``df``.
+        thresholds: ``{name: value}`` for every entry of ``TUNED_THRESHOLDS``.
+    """
+    tuned = tuned_settings(settings, thresholds)
+    f, _ = fragment_reject(df, tuned, recordings)
+    l, _ = lof_reject(df, tuned, recordings)
+    return (f.astype(bool) | l.astype(bool)).astype(int)
+
+
+def threshold_candidates(df, column, config_value):
+    """Return a threshold's candidates, ascending: its config value and the 1st to 99th percentiles of
+    ``column`` over the finite values in ``df``."""
+    s = df[column].to_numpy(float)
+    s = s[np.isfinite(s)]
+    values = {float(config_value)}
+    if s.size:
+        values.update(float(v) for v in np.percentile(s, TUNE_PERCENTILES))
+    return sorted(values)
+
+
+def tune_thresholds(df, settings, recordings):
+    """Tune T's five thresholds together on ``df`` to maximize T's F1 against ``df["y"]``.
+
+    Coordinate ascent, as the amendment of 2026-11-12 writes it: start at the config values; in
+    ``TUNED_THRESHOLDS`` order, give each threshold the candidate (:func:`threshold_candidates`, from ``df``)
+    with the highest F1 of T while the other four stay fixed; repeat rounds until one changes nothing, at most
+    ``TUNE_MAX_ROUNDS``. A tie keeps the current value, and otherwise goes to the lower candidate. F1 values are
+    compared exactly, as computed from the counts.
+
+    Args:
+        df: Cells with y and the member columns.
+        settings: Output of :func:`load_settings`; it holds the config values.
+        recordings: Output of :func:`recorded_channels`.
+
+    Returns:
+        ``(thresholds, record)``: ``{name: value}`` and ``{"train_f1", "rounds", "converged", "n_candidates"}``,
+        where ``converged`` says whether the last round changed nothing.
+    """
+    y = df["y"].to_numpy(int)
+    current = config_thresholds(settings)
+    candidates = {name: threshold_candidates(df, col, current[name]) for name, _, _, col in TUNED_THRESHOLDS}
+    f1 = _f1(y, tuned_reject(df, settings, recordings, current))
+    rounds, converged = 0, False
+    while rounds < TUNE_MAX_ROUNDS:
+        rounds += 1
+        changed = False
+        for name, _, _, _ in TUNED_THRESHOLDS:
+            scored = [(_f1(y, tuned_reject(df, settings, recordings, {**current, name: c})), c) for c in candidates[name]]
+            best = max(f for f, _ in scored)
+            if best > f1:
+                current[name] = next(c for f, c in scored if f == best)
+                f1, changed = best, True
+        if not changed:
+            converged = True
+            break
+    return current, {"train_f1": f1, "rounds": rounds, "converged": converged,
+                     "n_candidates": {name: len(c) for name, c in candidates.items()}}
+
+
+def nested_tuned(df, settings, recordings, outer_col):
+    """Tune T inside each outer training part and predict the held-out part with those thresholds.
+
+    Callers check :func:`too_few` first: ``LeaveOneGroupOut`` refuses fewer than two values of ``outer_col``.
+
+    Returns:
+        ``(pooled held-out predictions, per-fold records)``; a record holds the held-out unit, the thresholds
+        tuned without it, their training F1 and rounds, and the held-out metrics.
+    """
+    y = df["y"].to_numpy(int)
+    outer = df[outer_col].astype(str).to_numpy()
+    pred = np.zeros(len(df), int)
+    folds = []
+    for tr, te in LeaveOneGroupOut().split(df, y, groups=outer):
+        thresholds, record = tune_thresholds(df.iloc[tr], settings, recordings)
+        p = tuned_reject(df.iloc[te], settings, recordings, thresholds)
+        pred[te] = p
+        folds.append({"held_out": str(outer[te][0]), "thresholds": thresholds,
+                      "train_f1": round(record["train_f1"], 4), "rounds": record["rounds"], **metrics(y[te], p)})
+    return pred, folds
+
+
+def selection_thresholds(selection, path="the selection"):
+    """Return T's deployed thresholds from a selection JSON, ``{name: value}``.
+
+    Raises:
+        SystemExit: If ``tuned_filters.thresholds`` is missing or does not give a finite value for each entry of
+            ``TUNED_THRESHOLDS``.
+    """
+    thresholds = (selection.get("tuned_filters") or {}).get("thresholds")
+    names = [name for name, _, _, _ in TUNED_THRESHOLDS]
+    if not isinstance(thresholds, dict) or sorted(thresholds) != sorted(names) or not all(
+            isinstance(thresholds[n], (int, float)) and np.isfinite(thresholds[n]) for n in names):
+        raise SystemExit(f"{path}: tuned_filters.thresholds is {thresholds!r}, not a finite value for each of "
+                         f"{names}; refusing")
+    return {n: float(thresholds[n]) for n in names}
+
+
+def member_masks(df, settings, prov, tuned=None):
+    """Return F, L, M and T per cell and their audits.
 
     Args:
         df: Cells with the member columns.
         settings: Output of :func:`load_settings`.
         prov: The features' provenance, with the recording records :func:`recorded_channels` reads.
+        tuned: T's thresholds, ``{name: value}``, as :func:`tune_thresholds` or :func:`selection_thresholds`
+            give them. None gives T at the settings, which equals F or L. T was added on 2026-11-12.
 
     Returns:
-        ``({"F", "L", "M": 0/1 per cell}, {"F", "L", "M": audit, "padded_channels": {recording: [channel]},
+        ``({"F", "L", "M", "T": 0/1 per cell}, {"F", "L", "M", "T": audit, "padded_channels": {recording: [channel]},
         "channels_without_cells": {recording: [channel]}})``: the standardized channels each recording lacks,
         and the recording's own channels it has no cell on, whose F and L decisions the rules take as kept.
     """
@@ -908,6 +1062,12 @@ def member_masks(df, settings, prov):
     preds["F"], audits["F"] = fragment_reject(df, settings, recordings)
     preds["L"], audits["L"] = lof_reject(df, settings, recordings)
     preds["M"], audits["M"] = list_reject(df, settings, recordings)
+    if tuned is None:
+        preds["T"] = (preds["F"].astype(bool) | preds["L"].astype(bool)).astype(int)
+    else:
+        preds["T"] = tuned_reject(df, settings, recordings, tuned)
+    audits["T"] = {"n_cells": int(len(df)), "n_rejected": int(preds["T"].sum()),
+                   "thresholds": None if tuned is None else {k: float(v) for k, v in tuned.items()}}
     have = _channels_with_cells(df)
     padded = {r: [c for c in e["standardized"] if c not in e["channels"]] for r, e in recordings.items()}
     without = {r: [c for c in e["channels"] if c not in have[r]] for r, e in recordings.items()}
@@ -917,7 +1077,9 @@ def member_masks(df, settings, prov):
 
 
 def combination_preds(members, a_pred):
-    """Return ``{combination: 0/1 per cell}``; a combination rejects a cell when any member does."""
+    """Return ``{combination: 0/1 per cell}``; a combination rejects a cell when any member does.
+
+    ``members`` holds F, L, M and T, as :func:`member_masks` returns them, and ``a_pred`` is A(k)."""
     parts = {**members, "A": np.asarray(a_pred)}
     return {name: np.logical_or.reduce([np.asarray(parts[m]).astype(bool) for m in ms]).astype(int)
             for name, ms in COMBINATIONS.items()}
@@ -1324,12 +1486,33 @@ def main(argv=None):
     print(f"settings from {settings['config']['path']} (sha256 {settings['config']['sha256'][:12]}): "
           f"{describe_settings(settings)}\n")
 
-    members, audits = member_masks(df, settings, features_prov)
+    recordings = recorded_channels(df, features_prov, settings)
+    thresholds, tuning = tune_thresholds(df, settings, recordings)
+    members, audits = member_masks(df, settings, features_prov, tuned=thresholds)
     k, k_f1, tie = choose_config(df, ar_cols, members["F"])
     preds = combination_preds(members, mask_pred(df, k))
     combos = score_combinations(df, preds, boot=args.boot, alongside={r: labels[r].to_numpy() for r in ALONGSIDE})
-    print(f"pick: {k}, replace F1 {k_f1:.4f}{', tie broken by grid order' if tie else ''}\n")
+    print(f"pick: {k}, replace F1 {k_f1:.4f}{', tie broken by grid order' if tie else ''}")
+    start = config_thresholds(settings)
+    print(f"tuned_filters (T): train F1 {tuning['train_f1']:.4f} after {tuning['rounds']} round(s)"
+          f"{'' if tuning['converged'] else ', stopped at the round limit'}; "
+          + ", ".join(f"{name} {start[name]:g} -> {value:g}" for name, value in thresholds.items()) + "\n")
     print_combinations(combos)
+
+    tuned_out = {"thresholds": thresholds, "config_values": start, **tuning}
+    for key, outer in (("nested_logo", GROUP_COL), ("nested_lodo", "dataset")):
+        problem = too_few(df, outer)
+        if problem:
+            tuned_out[key] = skipped(problem)
+            print(f"\ntuned_filters {key}: not run; {problem}")
+            continue
+        pred, folds = nested_tuned(df, settings, recordings, outer)
+        lo, hi = cluster_boot_ci(y, pred, groups, n=args.boot)
+        tuned_out[key] = {"f1": round(_f1(y, pred), 4), "ci95": [round(lo, 4), round(hi, 4)],
+                          "pooled": metrics(y, pred), "folds": folds, "per_dataset": breakdown(df, pred, "dataset")}
+        print(f"\ntuned_filters {key}: F1 of the tuning {tuned_out[key]['f1']:.3f} [{lo:.3f}, {hi:.3f}]")
+        for f in folds:
+            print(f"  held out {f['held_out']}: train F1 {f['train_f1']:.3f}, held-out F1 {f['f1']:.3f}")
 
     nested_out = {}
     for key, outer in (("nested_replace_logo", GROUP_COL), ("nested_replace_lodo", "dataset")):
@@ -1373,6 +1556,7 @@ def main(argv=None):
         "member_masks": audits,
         "combinations": combos,
         **nested_out,
+        "tuned_filters": tuned_out,
         "diagnostic": diag,
         "rater_agreement": agreement,
         "features": {"path": str(args.features), "sha256": features_sha, "provenance": features_prov},

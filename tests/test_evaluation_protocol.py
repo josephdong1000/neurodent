@@ -300,17 +300,19 @@ def _claimed(cohort):
     return sorted(p.name for p in cohort["tmp"].glob("*" + ST.SCORED_SUFFIX))
 
 
-def _check_alongside(combos, df, f, m, a):
+def _check_alongside(combos, df, f, m, a, t):
     """Assert that each combination's alongside entries score the any and unanimous consensus of the cells'
     categories, with intervals, breakdowns and paired differences, and that majority is y.
 
-    ``f``, ``m`` and ``a`` are F, M and A(k) on ``df``. Under every rule, replace and add are scored again from
-    them, and so are their paired F1 differences from today with the intervals, at the runs' ``--boot`` of 30.
+    ``f``, ``m``, ``a`` and ``t`` are F, M, A(k) and T on ``df``. Under every rule, replace, add and
+    tuned_filters are scored again from them, and so are their paired F1 differences from today with the
+    intervals, at the runs' ``--boot`` of 30.
     """
     expected_y = {rule: _expected(df, rule) for rule in ("majority", *SD.ALONGSIDE)}
     assert (expected_y["majority"] == df["y"].to_numpy()).all()
     assert (expected_y["any"] != expected_y["majority"]).any() and (expected_y["unanimous"] != expected_y["majority"]).any()
-    preds = {"today": (f | m).astype(int), "replace": (f | a).astype(int), "add": (f | m | a).astype(int)}
+    preds = {"today": (f | m).astype(int), "replace": (f | a).astype(int), "add": (f | m | a).astype(int),
+             "tuned_filters": np.asarray(t).astype(int)}
     groups = df["cv_group"].to_numpy()
     for name, entry in combos.items():
         assert entry["rule"] == "majority" and set(entry["alongside"]) == set(SD.ALONGSIDE), name
@@ -363,7 +365,13 @@ def _check_printed(printed, combos):
 def test_selection_picks_the_column_that_completes_replace(cohort):
     out = json.loads(cohort["selection"].read_text())
     assert set(out) == {"pick", "settings", "member_masks", "combinations", "nested_replace_logo",
-                        "nested_replace_lodo", "diagnostic", "rater_agreement", "features", "provenance"}
+                        "nested_replace_lodo", "tuned_filters", "diagnostic", "rater_agreement", "features",
+                        "provenance"}
+    tuned = out["tuned_filters"]
+    assert list(tuned["thresholds"]) == [name for name, _, _, _ in SD.TUNED_THRESHOLDS]
+    assert tuned["config_values"] == SD.config_thresholds(out["settings"])
+    assert {"train_f1", "rounds", "converged", "n_candidates", "nested_logo", "nested_lodo"} <= set(tuned)
+    assert out["member_masks"]["T"]["thresholds"] == tuned["thresholds"]
     assert out["pick"] == {"autoreject_config": PERFECT, "replace_f1": 1.0, "tie_broken": False}
     assert out["settings"]["lof"] == {"reject_lof_threshold": 2.5, "min_valid_channels": 3}
     assert out["settings"]["config"]["sha256"] == SD._sha256(cohort["config"]) == CONFIG_SHA
@@ -377,10 +385,10 @@ def test_selection_picks_the_column_that_completes_replace(cohort):
     assert masks["M"]["n_rejected"] == 2 * 40 and masks["M"]["n_defined"] == 2 * 160
     combos = out["combinations"]
     assert list(combos) == list(SD.COMBINATIONS) == ["today", "replace", "add", "lof_branch", "autoreject_alone",
-                                                     "filters_alone", "config_lists_alone"]
+                                                     "filters_alone", "config_lists_alone", "tuned_filters"]
     assert {name: c["definition"] for name, c in combos.items()} == {
         "today": "F or M", "replace": "F or A(k)", "add": "F or M or A(k)", "lof_branch": "F or L",
-        "autoreject_alone": "A(k)", "filters_alone": "F", "config_lists_alone": "M"}
+        "autoreject_alone": "A(k)", "filters_alone": "F", "config_lists_alone": "M", "tuned_filters": "T"}
     assert combos["replace"]["pooled"]["f1"] == pytest.approx(1.0)
     dev = pd.read_parquet(cohort["dev"])
     assert combos["today"]["pooled"]["tp"] + combos["today"]["pooled"]["fp"] == 2 * 40, "today is F or M: LBar of ds2"
@@ -395,7 +403,9 @@ def test_selection_picks_the_column_that_completes_replace(cohort):
     assert set(combos["today"]["per_animal"]) == {a for a, _, _ in DEV}
     assert set(combos["today"]["per_isday"]) == {"True", "False"}
     assert set(combos["today"]["per_genotype"]) == {"WT", "KO"}
-    _check_alongside(combos, dev, np.zeros(len(dev), int), dev["config_list"].to_numpy(), dev[PERFECT].to_numpy())
+    settings = SD.load_settings(cohort["config"], datasets=DATASETS)
+    t = SD.tuned_reject(dev, settings, SD.recorded_channels(dev, _records(dev), settings), tuned["thresholds"])
+    _check_alongside(combos, dev, np.zeros(len(dev), int), dev["config_list"].to_numpy(), dev[PERFECT].to_numpy(), t)
     logo, lodo = out["nested_replace_logo"], out["nested_replace_lodo"]
     assert {f["held_out"] for f in logo["folds"]} == {g for _, g, _ in DEV}
     assert {f["held_out"] for f in lodo["folds"]} == {"ds1", "ds2", "ds3"}
@@ -626,8 +636,9 @@ def test_score_test_scores_the_combinations_once(cohort, capsys):
     args = _score_args(cohort, cohort["test"], "test_score.json")
     ST.main(args)
     result = json.loads(out.read_text())
-    assert set(result) == {"pick", "settings", "member_masks", "combinations", "event_cells", "rater_agreement",
-                           "features", "provenance"}
+    assert set(result) == {"pick", "settings", "tuned_filters", "member_masks", "combinations", "event_cells",
+                           "rater_agreement", "features", "provenance"}
+    assert result["tuned_filters"]["thresholds"] == json.loads(cohort["selection"].read_text())["tuned_filters"]["thresholds"]
     assert result["pick"]["autoreject_config"] == PERFECT
     assert result["pick"]["sha256"] == SD._sha256(cohort["selection"])
     assert result["features"]["sha256"] == SD._sha256(cohort["test"])
@@ -645,7 +656,9 @@ def test_score_test_scores_the_combinations_once(cohort, capsys):
     assert set(combos["replace"]["per_animal"]) == {a for a, _, _ in TEST}
     assert combos["config_lists_alone"]["pooled"]["n"] == 2 * 160  # t2 and t3, the ds2 animals
     assert set(combos["add"]["minus_today"]) == {"f1_difference", "ci95"}
-    _check_alongside(combos, test, f, test["config_list"].to_numpy(), test[PERFECT].to_numpy())
+    t = SD.tuned_reject(test, settings, SD.recorded_channels(test, _records(test), settings),
+                        result["tuned_filters"]["thresholds"])
+    _check_alongside(combos, test, f, test["config_list"].to_numpy(), test[PERFECT].to_numpy(), t)
     events = pd.DataFrame(result["event_cells"])
     assert set(events["detector"]) == set(SD.COMBINATIONS)
     assert events.loc[events["detector"] == "config_lists_alone", "n_cells"].sum() == 2 * 160

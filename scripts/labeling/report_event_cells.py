@@ -14,8 +14,8 @@ cell (for example ``artifact+artifact+event``), plus a coarse class:
 
 Rows come first for the combinations of ``select_detectors.py`` with the selection's autoreject configuration
 k and settings: today (F or M), replace (F or A(k)), add (F or M or A(k)), lof_branch (F or L),
-autoreject_alone, filters_alone and config_lists_alone (the last only on cells whose recording has a config
-list). F, L and M read the recording channels and config lists of the dev features' provenance the selection
+autoreject_alone, filters_alone, config_lists_alone (only on cells whose recording has a config list) and
+tuned_filters (T at the selection's tuned thresholds). F, L, M and T read the recording channels and config lists of the dev features' provenance the selection
 recorded, so ``--features`` must be the parquet the selection was made on; the run refuses another. Then the
 single detectors of the diagnostic ranking: filters with their deployable tau, autoreject configurations with
 their masks. The patterns hold every rater's category, so they do not depend on a consensus rule. The test
@@ -88,23 +88,24 @@ def detector_predictions(df, name, entry):
 
 
 def combination_predictions(df, selection):
-    """Return the combinations' 0/1 rejections and scored cells with the selection's k and settings.
+    """Return the combinations' 0/1 rejections and scored cells with the selection's k, settings and T thresholds.
 
     Args:
         df: Cells with the member columns.
-        selection: The dev selection JSON from ``select_detectors.py``; F, L and M read the recording records of
-            the features provenance it recorded.
+        selection: The dev selection JSON from ``select_detectors.py``; F, L, M and T read the recording records
+            of the features provenance it recorded, and T its ``tuned_filters.thresholds`` (since 2026-11-12).
 
     Returns:
         ``({combination: 0/1 per cell}, {combination: bool per cell})``.
 
     Raises:
-        SystemExit: If the recorded provenance lacks the recording records or they do not describe ``df``.
+        SystemExit: If the recorded provenance lacks the recording records or they do not describe ``df``, or
+            the selection lacks T's thresholds.
     """
     SD.require_member_columns(df)
     prov = (selection.get("features") or {}).get("provenance") or {}
     SD.require_recording_records(prov, "selection's dev")
-    members, _ = SD.member_masks(df, selection["settings"], prov)
+    members, _ = SD.member_masks(df, selection["settings"], prov, tuned=SD.selection_thresholds(selection))
     preds = SD.combination_preds(members, SD.mask_pred(df, selection["pick"]["autoreject_config"]))
     return preds, SD.combination_cells(df)
 
