@@ -1272,6 +1272,10 @@ def test_main_end_to_end_mini_real(tmp_path, monkeypatch):
 
     monkeypatch.setattr(EDF, "load_and_measure", keep_war)
 
+    # A10's 120.36 s recording holds 24 complete windows, exactly the two 12-window flanks that the
+    # 60 s overview reserves, so no window could be drawn; a 55 s overview reserves 11 at each end.
+    import render_context
+    monkeypatch.setattr(render_context, "OVERVIEW_S", 55.0)
     assert C.build_cohort(["mini_real"], tmp_path / "bundle_root", n_per_animal=1, seed=0, blind_seed=1,
                           make_bundle=False) == 0
     keymap = next((tmp_path / "bundle_root").rglob("keymap.csv"))
