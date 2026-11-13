@@ -60,7 +60,9 @@ MIN_FIT_WINDOWS = 3
 
 The splits of the common-mode (+CMR) configurations stratify real against reconstructed rows, and
 with fewer than 3 windows a split leaves one of the two classes out of its training or held-out part,
-which scikit-learn refuses. The other configurations need 2."""
+which scikit-learn refuses. The other configurations need 2, and ``scan_recording`` fits them on a
+recording of 2 windows (10 to 15 s); the pipeline applies this one minimum to every configuration
+and gives such a recording no flags, a deliberate departure for a recording that short."""
 
 # A spectral grid name, as adr.grid_config_names spells it: {representation}/{config}@nf{n}_na{m}.
 _SPECTRAL_NAME = re.compile(r"(?P<rep>[^/@]+)/(?P<base>[^@]+)@nf(?P<nf>\d+)_na(?P<na>\d+)")
@@ -343,7 +345,9 @@ def compute_autoreject_flags(
             before the fit, named by its window index in the recording, or a window of the scan. A
             pool window used to be named by its row in the pool, in the detector's own error.
         ValueError: On an unknown configuration, a recording with fewer than :data:`MIN_FIT_WINDOWS`
-            complete windows, or a common-mode configuration with fewer than 2 channels.
+            complete windows (whatever the configurations, where ``scan_recording`` fits those
+            without the common-mode comparison on 2), or a common-mode configuration with fewer than
+            2 channels.
         RuntimeError: If the second read gives other channels, window lengths or samples than the pool.
         BatchTimeoutError: If a chunk scored on a client passes its deadline.
     """

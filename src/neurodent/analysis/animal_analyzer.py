@@ -236,10 +236,13 @@ class AnimalAnalyzer:
                 ``constants.LINE_FREQ``, as the evaluated procedure does, whatever
                 ``apply_notch_filter`` says. A recording with fewer than
                 ``autoreject_flags.MIN_FIT_WINDOWS`` windows gets None in each of its rows, with a
-                warning. So does a recording with a NaN or inf sample in any window, with a warning
-                naming the window: the detector has no rule for missing samples. Such a recording
-                used to raise ValueError once its features were computed, so the animal got no
-                WAR. With ``multiprocess_mode="dask"`` and an active ``dask.distributed``
+                warning, for every configuration. ``scan_recording`` fits the configurations
+                without the common-mode comparison on 2 windows, so this departs from it, on
+                purpose, for a recording of 10 to 15 s. A recording with a NaN or inf sample in any
+                window gets None in each of its rows too, with a warning naming the window: the
+                detector has no rule for missing samples. Such a recording used to raise
+                ValueError once its features were computed, so the animal got no WAR. With
+                ``multiprocess_mode="dask"`` and an active ``dask.distributed``
                 client, chunks of windows are scored as tasks on the client, each within the
                 deadlines of ``first_batch_timeout_s``. The settings are checked before any window
                 is analysed. None or False, the default, adds no column.

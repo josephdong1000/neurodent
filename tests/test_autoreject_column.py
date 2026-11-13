@@ -134,6 +134,7 @@ def test_true_stores_every_grid_configuration(tmpdir_env):
 
 
 def test_a_recording_too_short_to_fit_gets_none(tmpdir_env, caplog):
+    """Even for a configuration without the common-mode comparison, which scan_recording fits on 2 windows."""
     ao, lros = _organizer([(8 * WINDOW, 0, []), (2 * WINDOW + 10, 1, [])])
     with caplog.at_level(logging.WARNING):
         war = _windowed(ao, "serial", {"configurations": CONFIGS[:1]})
