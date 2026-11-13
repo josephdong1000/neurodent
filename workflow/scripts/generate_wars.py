@@ -71,7 +71,7 @@ def generate_war_for_animal(samples_config, config, animal_folders, animal_id, c
     ``compute_windowed_analysis`` as its ``autoreject`` option: null or absent adds no
     autoreject column, and a mapping of ``configurations``, ``max_fit_fragments`` and
     ``fit_seed`` (each optional) stores the flags of those configurations for every window, so
-    war_fragment_filtering can apply one of them later without new WARs.
+    war_channel_filtering_manual can apply one of them later without new WARs.
 
     Args:
         config: The rule's analysis config. The scratch directory (``temp_directory``) and the

@@ -19,7 +19,9 @@ def _war_fragment_filtered_json(wildcards):
 
 rule war_channel_filtering_manual:
     """
-    Apply manual bad channel filtering using config/samples.json bad channel lists
+    Apply manual bad channel filtering using config/samples.json bad channel lists, and the
+    autoreject configuration of analysis.autoreject_filter when one is set (the LOF branch
+    never applies it)
     """
     input:
         war_parquet=_war_fragment_filtered_parquet,

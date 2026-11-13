@@ -98,11 +98,12 @@ analysis:
     # morphological_smoothing:
     #   smoothing_seconds: 300  # Uncomment to enable temporal smoothing
 
-  # Autoreject filter, applied by war_fragment_filtering after the fragment filters above, with no
-  # minimum of valid channels of its own, so a cell is kept when neither rejects it. It reads the
-  # WARs' autoreject column, so changing it needs no new WARs. It sits beside
-  # fragment_filter_config, not in it, because the evaluation's settings reader refuses entries
-  # there other than the four filters above.
+  # Autoreject filter, applied by war_channel_filtering_manual before the manual lists, with no
+  # minimum of valid channels of its own, so a cell is kept when none of the fragment filters,
+  # autoreject and the lists rejects it. The LOF branch and the fragment-filtered WARs (and their
+  # flattened copies) never apply it. It reads the WARs' autoreject column, so changing it needs no
+  # new WARs. It sits beside fragment_filter_config, not in it, because the evaluation's settings
+  # reader refuses entries there other than the four filters above.
   autoreject_filter:
     configuration: null  # A name from autoreject_detector.grid_config_names(); null leaves it off
 

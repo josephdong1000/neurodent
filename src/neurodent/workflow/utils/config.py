@@ -334,8 +334,9 @@ def check_autoreject_config(config: dict) -> None:
     must be null or such a name, and one the WARs store: generation must store flags, and among
     them that configuration. ``analysis.channel_filter_config.manual.autoreject_mode`` "replace"
     leaves out the dataset config's bad_channels lists in favour of the autoreject flags, so it needs
-    that configuration. Checking here makes a dry run refuse what war_generation,
-    war_fragment_filtering or war_channel_filtering_manual would refuse later.
+    that configuration. Checking here makes a dry run refuse what war_generation or
+    war_channel_filtering_manual would refuse later; war_fragment_filtering used to apply the
+    configuration and no longer reads it.
 
     Args:
         config (dict): The merged pipeline config.

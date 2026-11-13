@@ -2,9 +2,10 @@
 
 ``filter_autoreject`` masks each flagged (window, channel) cell as the fragment filters mask cells, from
 the WAR's autoreject column; ``apply_filters`` takes it as the "autoreject" entry. Eager and streaming
-results are identical. war_fragment_filtering applies the configuration of
-``analysis.autoreject_filter`` after the fragment filters, and the manual channel filter leaves out the
-dataset config's bad_channels lists in replace mode.
+results are identical. The manual channel filter applies the configuration of
+``analysis.autoreject_filter`` before the dataset config's bad_channels lists, and leaves the lists out
+in replace mode; war_fragment_filtering and the LOF branch never apply it, so the branches give the
+combinations the evaluation scores.
 """
 
 import copy
@@ -46,11 +47,19 @@ def _flags(n_windows, n_channels, seed):
 
 @pytest.fixture
 def wars(create_war_files, tmp_path):
-    """Folders of WARs with the autoreject column, and of the same WARs without it."""
+    """Folders of WARs with the autoreject column, and of the same WARs without it.
+
+    The WARs with the column also hold LOF scores that flag RMot in every recording.
+    """
     out = []
     for seed, (parquet_path, _) in enumerate(create_war_files(ANIMALS)):
         war = WindowAnalysisResult.load_parquet_and_json(parquet_path.parent)
         war.result[COLUMN] = _flags(len(war.result), len(war.channel_names), seed)
+        channels = list(war.channel_names)
+        war.lof_scores_dict = {
+            day: {"lof_scores": [3.0 if ch == "RMot" else 1.0 for ch in channels], "channel_names": channels}
+            for day in war.result["animalday"].unique()
+        }
         folder = tmp_path / "flagged" / parquet_path.parent.name
         war.save_parquet_and_json(folder)
         out.append((folder, parquet_path.parent))
@@ -194,60 +203,99 @@ def _run_script(name, src, dst, config, samples_config, **params):
 FRAGMENT = {"logrms_range": {"z_range": 3}, "high_rms": {"max_rms": 1.4}, "low_rms": {"min_rms": 0.6},
             "high_beta": {"max_beta_prop": 2.0}}
 MANUAL = {"reject_channels": [], "min_valid_channels": 3}
+LOF = {"reject_lof_threshold": 2.5, "reject_channels": [], "min_valid_channels": 3}
 
 
 def _config(configuration=None, mode=None):
     manual = dict(MANUAL) if mode is None else {**MANUAL, "autoreject_mode": mode}
-    analysis = {"fragment_filter_config": copy.deepcopy(FRAGMENT), "channel_filter_config": {"manual": manual}}
+    analysis = {"fragment_filter_config": copy.deepcopy(FRAGMENT),
+                "channel_filter_config": {"manual": manual, "lof": dict(LOF)}}
     if configuration is not None:
         analysis["autoreject_filter"] = {"configuration": configuration}
     return {"analysis": analysis}
 
 
-def test_fragment_script_applies_the_chosen_configuration_after_the_filters(wars, tmp_path):
+def _rejected(war):
+    """The (W, C) cells a WAR holds no rms for."""
+    return np.isnan(extract_linear_array(war.result["rms"]))
+
+
+def _list_rejects(war, bad_channels_dict):
+    """The cells the manual or LOF lists reject on ``war``, with the branch's minimum of valid channels."""
+    return _rejected(war.apply_filters(
+        {"reject_channels": {"bad_channels": []}, "reject_channels_by_session": {"bad_channels_dict": bad_channels_dict}},
+        min_valid_channels=3,
+    ))
+
+
+def test_fragment_script_never_applies_the_autoreject_configuration(wars, tmp_path):
+    """The fragment-filtered WAR is F whether or not a configuration is chosen.
+
+    war_fragment_filtering used to mask the configuration after the fragment filters, which put it
+    into both channel-filter branches.
+    """
     folder, plain = wars[0]
-    off = _run_script("filter_wars_fragments", folder, tmp_path / "off", _config(), {})
+    expected = _load(folder).apply_filters(FRAGMENT, min_valid_channels=3)
+    for name, config in (("off", _config()), ("on", _config(CHOSEN)),
+                         ("null", {"analysis": {**_config()["analysis"], "autoreject_filter": {"configuration": None}}})):
+        _assert_same_result(_run_script("filter_wars_fragments", folder, tmp_path / name, config, {}), expected)
     off_plain = _run_script("filter_wars_fragments", plain, tmp_path / "off_plain", _config(), {})
-    expected_off = _load(folder).apply_filters(FRAGMENT, min_valid_channels=3)
-    _assert_same_result(off, expected_off)
     pd.testing.assert_frame_equal(
-        off.result.drop(columns=[COLUMN]), off_plain.result, obj="null leaves the filtering as it was"
+        expected.result.drop(columns=[COLUMN]).reset_index(drop=True), off_plain.result.reset_index(drop=True),
+        obj="the column changes no feature",
     )
-    null = _run_script("filter_wars_fragments", folder, tmp_path / "null",
-                       {"analysis": {**_config()["analysis"], "autoreject_filter": {"configuration": None}}}, {})
-    _assert_same_result(null, off)
-
-    on = _run_script("filter_wars_fragments", folder, tmp_path / "on", _config(CHOSEN), {})
-    _assert_same_result(on, expected_off.filter_autoreject(CHOSEN))
 
 
-def test_manual_branch_replace_mode_leaves_out_the_config_lists(wars, tmp_path):
+def test_manual_branch_adds_the_configuration_to_the_lists_or_replaces_them(wars, tmp_path):
     folder, _ = wars[0]
-    animaldays = list(_load(folder).result["animalday"].unique())
+    war = _load(folder)
+    animaldays = list(war.result["animalday"].unique())
     samples = {"bad_channels": {"A1": {animaldays[0]: ["LMot"], animaldays[1]: [], "_all": ["RBar"]}}}
     runs = {}
-    for name, config in (("default", _config(CHOSEN)), ("add", _config(CHOSEN, "add")),
+    for name, config in (("off", _config()), ("default", _config(CHOSEN)), ("add", _config(CHOSEN, "add")),
                          ("replace", _config(CHOSEN, "replace"))):
         runs[name] = _run_script("filter_wars_channels", folder, tmp_path / name, config,
                                  copy.deepcopy(samples), filter_type="manual")
     _assert_same_result(runs["default"], runs["add"])
-    lists = {animaldays[0]: ["LMot", "RBar"], animaldays[1]: ["RBar"]}
-    expected_add = _load(folder).apply_filters(
-        {"reject_channels": {"bad_channels": []}, "reject_channels_by_session": {"bad_channels_dict": lists}},
-        min_valid_channels=3,
-    )
+    lists = _list_rejects(war, {animaldays[0]: ["LMot", "RBar"], animaldays[1]: ["RBar"]})
+    flags = flag_mask(war.result[COLUMN], CHOSEN, len(war.channel_names))
+    assert flags.any() and (flags & ~lists).any()
+    np.testing.assert_array_equal(_rejected(runs["off"]), lists, err_msg="no configuration: the lists as before")
+    np.testing.assert_array_equal(_rejected(runs["add"]), lists | flags)
     np.testing.assert_array_equal(
-        np.isnan(extract_linear_array(runs["add"].result["rms"])),
-        np.isnan(extract_linear_array(expected_add.result["rms"])),
-    )
-    np.testing.assert_array_equal(
-        np.isnan(extract_linear_array(runs["replace"].result["rms"])),
-        np.isnan(extract_linear_array(_load(folder).result["rms"])),
-        err_msg="replace mode rejects no listed channel",
+        _rejected(runs["replace"]), _rejected(war) | flags, err_msg="replace mode rejects no listed channel"
     )
     with pytest.raises(ValueError, match="needs|nothing would take their place"):
         _run_script("filter_wars_channels", folder, tmp_path / "bad", _config(None, "replace"),
                     copy.deepcopy(samples), filter_type="manual")
+
+
+@pytest.mark.parametrize("which", [0, 1])
+def test_the_branches_give_the_combinations_the_evaluation_scores(wars, tmp_path, which):
+    """Through the fragment script: add gives F or M or A, replace F or A, and LOF F or L, configuration or not.
+
+    The LOF branch used to give F or A or L, since the fragment script masked the configuration.
+    """
+    folder, _ = wars[which]
+    war = _load(folder)
+    animaldays = list(war.result["animalday"].unique())
+    entry = {day: ["LBar"] for day in animaldays}
+    samples = {"bad_channels": {"A1": entry}}
+    frag = tmp_path / "frag"
+    f = _rejected(_run_script("filter_wars_fragments", folder, frag, _config(CHOSEN), {}))
+    m = _list_rejects(war, entry)
+    a = flag_mask(war.result[COLUMN], CHOSEN, len(war.channel_names))
+    lof = _list_rejects(war, war.get_bad_channels_by_lof_threshold(LOF["reject_lof_threshold"]))
+    assert lof.all(axis=0)[war.channel_names.index("RMot")]
+    expected = {("add", CHOSEN): f | m | a, ("replace", CHOSEN): f | a, ("add", None): f | m,
+                ("lof", CHOSEN): f | lof, ("lof", None): f | lof}
+    for (mode, configuration), want in expected.items():
+        filter_type = "lof" if mode == "lof" else "manual"
+        config = _config(configuration, None if mode == "lof" else mode)
+        got = _run_script("filter_wars_channels", frag, tmp_path / f"{mode}_{configuration is not None}", config,
+                          copy.deepcopy(samples), filter_type=filter_type)
+        np.testing.assert_array_equal(_rejected(got), want, err_msg=f"{mode} {configuration}")
+    assert (a & ~(f | lof)).any(), "the configuration flags cells the LOF branch keeps"
 
 
 @pytest.mark.parametrize("analysis, match", [
@@ -369,11 +417,14 @@ def test_generate_wars_passes_the_autoreject_settings_on(monkeypatch):
     assert received["autoreject"] == settings
 
 
-# From generation to the fragment-filtered WAR
+# From generation to the manual channel-filtered WAR
 
 
 def test_generated_flags_mask_their_own_cells_after_standardization(tmp_path, monkeypatch):
-    """Generate a WAR with flags, standardize it to another channel order, and filter it with the scripts."""
+    """Generate a WAR with flags, standardize it to another channel order, and filter it with the scripts.
+
+    The fragment script leaves the flagged cells alone, and the manual channel filter masks them.
+    """
     import datetime
 
     si = pytest.importorskip("spikeinterface.core")
@@ -402,13 +453,18 @@ def test_generated_flags_mask_their_own_cells_after_standardization(tmp_path, mo
     target = ["LBar", "LAud", "LMot", "RMot"]
     config = {"analysis": {"standardization": {"channel_reorder": target, "use_abbrevs": True},
                            "fragment_filter_config": {"high_rms": {"max_rms": 1e9}},
-                           "autoreject_filter": {"configuration": "autoreject/self"}}}
+                           "autoreject_filter": {"configuration": "autoreject/self"},
+                           "channel_filter_config": {"manual": dict(MANUAL)}}}
     std = _run_script("standardize_wars", tmp_path / "war", tmp_path / "std", config, {})
     frag = _run_script("filter_wars_fragments", tmp_path / "std", tmp_path / "frag", config, {})
+    manual = _run_script("filter_wars_channels", tmp_path / "frag", tmp_path / "manual", config, {},
+                         filter_type="manual")
 
     assert std.channel_names == target
-    rms = extract_linear_array(frag.result["rms"])
-    for i in range(len(frag.result)):
+    assert _rejected(frag)[:, [j for j, ch in enumerate(target) if ch != "LAud"]].sum() == 0, \
+        "the fragment script masks no flagged cell"
+    rms = extract_linear_array(manual.result["rms"])
+    for i in range(len(manual.result)):
         for j, ch in enumerate(target):
             flagged = ch in channels and expected.flags[i, 0, channels.index(ch)]
             assert np.isnan(rms[i, j]) == (flagged or ch == "LAud"), (i, ch)

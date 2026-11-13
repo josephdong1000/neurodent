@@ -201,11 +201,12 @@ properties:
       autoreject_filter:
         type: object
         description: >-
-          The autoreject configuration war_fragment_filtering applies after the fragment filters
-          (F or A), read from the WARs' autoreject column. A sibling of fragment_filter_config
-          rather than an entry of it, because the evaluation's settings reader
-          (scripts/labeling/select_detectors.py) refuses fragment_filter_config entries other than
-          the four fragment filters.
+          The autoreject configuration war_channel_filtering_manual applies before the manual
+          lists (F or M or A in add mode, F or A in replace mode), read from the WARs' autoreject
+          column. The LOF branch (F or L) and the fragment-filtered WARs (F) never apply it. A
+          sibling of fragment_filter_config rather than an entry of it, because the evaluation's
+          settings reader (scripts/labeling/select_detectors.py) refuses fragment_filter_config
+          entries other than the four fragment filters.
         additionalProperties: false
         properties:
           configuration:

@@ -6,12 +6,16 @@ WAR Channel Filtering Script
 This script applies channel-level filtering to fragment-filtered WARs.
 Supports both manual bad channel lists and LOF-based filtering.
 
-The manual branch reads ``analysis.channel_filter_config.manual.autoreject_mode``. "add", the
-default, applies the dataset config's bad_channels lists as before, on top of the autoreject flags
-that war_fragment_filtering masked when ``analysis.autoreject_filter.configuration`` is set (F or M
-or A). "replace" leaves those lists out, so the autoreject flags take their place (F or A); it
-needs the autoreject configuration, since without it nothing would take their place. The global
-reject_channels list and the minimum of valid channels apply in both modes.
+When ``analysis.autoreject_filter.configuration`` is set, the manual branch masks the cells that
+configuration flags in the WAR's autoreject column, with no minimum of valid channels of its own,
+and then applies the lists. ``analysis.channel_filter_config.manual.autoreject_mode`` "add", the
+default, applies the dataset config's bad_channels lists as before (F or M or A). "replace" leaves
+those lists out, so the autoreject flags take their place (F or A); it needs the autoreject
+configuration, since without it nothing would take their place. The global reject_channels list and
+the minimum of valid channels apply to the lists in both modes. The LOF branch never applies the
+autoreject configuration, so it gives F or L. These are the combinations the evaluation scores
+(``scripts/labeling/select_detectors.py``). The configuration used to be masked by
+war_fragment_filtering, upstream of both branches, so the LOF branch gave F or A or L.
 
 Input: Fragment-filtered WARs (temporal artifacts already removed)
 Output: Channel-filtered WARs ready for flattening
@@ -84,6 +88,7 @@ def main():
         bad_channels = channel_filter_config.get("reject_channels", [])
         logger.info(f"{filter_type} - Reject channels: {bad_channels}")
         filter_config["reject_channels"] = {"bad_channels": bad_channels}
+        autoreject_configuration = None
 
         if filter_type == "manual":
             autoreject_mode = channel_filter_config.get("autoreject_mode", "add")
@@ -137,7 +142,13 @@ def main():
 
             min_valid_channels = channel_filter_config["min_valid_channels"]
             logger.info(f"{filter_type} - Minimum valid channels: {min_valid_channels}")
+            logger.info(f"{filter_type} - The LOF branch applies no autoreject configuration")
 
+        if autoreject_configuration is not None:
+            # The manual branch only, with no minimum of valid channels of its own; the lists'
+            # minimum below counts their own rejections, so a cell is kept when none of F, A and M
+            # rejects it
+            war.filter_autoreject(autoreject_configuration)
         war.apply_filters(
             filter_config=filter_config,
             min_valid_channels=min_valid_channels,
