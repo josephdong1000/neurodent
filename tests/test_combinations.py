@@ -319,7 +319,9 @@ def test_m_follows_the_manual_branch(form):
         config = {**NO_CHANNEL_LIST, "reject_channels_by_session": {"bad_channels_dict": lists}}
     else:
         lists = {day: ["LMot", "RMot", "LBar"] for day in DAYS}
-        config = {"reject_channels": {"bad_channels": lists[DAYS[0]]}, "reject_channels_by_session": {}}
+        # filter_wars_channels.py moves "_all" into reject_channels and passes an empty session dict
+        config = {"reject_channels": {"bad_channels": lists[DAYS[0]]},
+                  "reject_channels_by_session": {"bad_channels_dict": {}}}
     cells = _cells(war)
     records = _records(cells, lists={f"X1__{i}": lists[day] for i, day in enumerate(DAYS)}, standardized=CH)
     cells = _with_lists(cells, records)
