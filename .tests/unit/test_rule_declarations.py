@@ -5,7 +5,8 @@ Rule Declaration Scans
 File scans of ``workflow/Snakefile``, ``workflow/rules/*.smk`` and the scripts and notebooks
 they run, for conventions every rule must follow and that a dry run cannot check.
 
-- A rule passes ``analysis_config(config)`` as its ``config`` param, never the whole config.
+- A rule passes ``analysis_config(config)`` as its ``config`` param, never the whole config; war_generation
+  and war_standardize pass ``pre_filter_config(config)``, which also leaves out the filter settings.
   Snakemake reruns a job when its params change, so passing the whole config made every edit
   to job sizes rerun every job.
 - A script reads the execution-only keys (``cluster``, ``temp_directory``, ``active_dataset``)
@@ -136,13 +137,24 @@ def test_the_params_scan_sees_a_whole_config(tmp_path):
     assert _config_params(parse_rules(smk)["bad"]) == ["config"]
 
 
+# The rules before the filters also leave the filter settings out of their params
+# (pre_filter_config), so choosing filter values after the WARs exist does not rerun them.
+PRE_FILTER_RULES = {"war_generation.smk:war_generation", "war_standardize.smk:war_standardize"}
+
+
 @pytest.mark.parametrize("rule", sorted(ALL_RULES))
 def test_no_rule_passes_the_whole_config(rule):
+    allowed = {"analysis_config(config)"} | ({"pre_filter_config(config)"} if rule in PRE_FILTER_RULES else set())
     for value in _config_params(ALL_RULES[rule]):
-        assert value == "analysis_config(config)", (
+        assert value in allowed, (
             f"{rule} passes config={value} as a param. Pass config=analysis_config(config), "
             "so that editing a job size does not rerun the job."
         )
+
+
+def test_the_rules_before_the_filters_pass_pre_filter_config():
+    for rule in PRE_FILTER_RULES:
+        assert _config_params(ALL_RULES[rule]) == ["pre_filter_config(config)"], rule
 
 
 def _is_snakemake_config(node):
