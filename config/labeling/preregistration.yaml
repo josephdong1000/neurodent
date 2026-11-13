@@ -61,6 +61,34 @@ amendments:              # dated changes after locking, each with its reason; ea
       affects. This replaces the header's "a new pre-registration with its own date". Results made under
       earlier entries stay reported.
 
+  - date: 2026-11-12
+    approved_by: >-
+      the owner, on 2026-11-12, while step 4 extracted the dev features and before any detector was
+      scored against the labels in this evaluation
+    reason: >-
+      The thresholds of the pipeline's four fragment filters and of LOF are hyperparameters, like the
+      autoreject configuration. The owner wants them tuned on the labels, to find good values for them.
+    tuned_filters: >-
+      T is F and L together, applied as the pipeline applies them and as the scripts score F and L
+      (window rule and recording rule unchanged), with their five thresholds tuned on dev: max_rms
+      (high_rms), min_rms (low_rms), z_range (logrms_range), max_beta_prop (high_beta) and
+      reject_lof_threshold (LOF). A cell is rejected when F or L rejects it. The five are tuned together
+      to maximize the F1 of T against the majority consensus, by coordinate ascent: start at the config
+      values; in the order high_rms, low_rms, logrms_range, high_beta, lof, set each threshold to the
+      candidate that gives T the highest F1 while the other four stay fixed; repeat such rounds until
+      one changes nothing, at most 10 rounds. A threshold's candidates are its config value and the 1st
+      to 99th percentiles of the per-cell score it acts on (rms, rms, logrmsz_abs, beta_wmax, lof) over
+      the cells it is tuned on. A tie keeps the current value, and otherwise goes to the lower candidate.
+      The deployed thresholds are tuned on all dev cells.
+    selection: >-
+      T takes no part in choosing k and cannot become the frozen pick. Its out-of-fold F1 on dev is
+      reported by leave-one-group-out and by leave-one-dataset-out, the thresholds tuned on the training
+      part and applied to the held-out part.
+    test: >-
+      score_test.py also scores T once, at its deployed thresholds, with its interval, the paired
+      difference T minus today with its bootstrap interval over cv_groups, and the same breakdowns as
+      the other scored combinations.
+
 labels:
   bundle: cohort4strains           # 500 windows, 4 datasets x 5 animals x 25 windows, 4500 channel cells
   raters: [JD, JL, Yong]
