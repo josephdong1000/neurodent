@@ -54,6 +54,17 @@ def _repeated(values) -> list:
     return sorted({v for v in values if values.count(v) > 1})
 
 
+
+def _property_keys(recording):
+    """The property keys of ``recording``, or none when it has no property table.
+
+    Every SpikeInterface recording has one; a minimal stand-in, as tests build, may not. split()
+    reads the native IDs and display names from these properties and falls back to the channel IDs
+    without them, as LongRecordingOrganizer._record_native_channel_ids does when it cannot set them.
+    """
+    getter = getattr(recording, "get_property_keys", None)
+    return list(getter()) if callable(getter) else []
+
 def match_channels(reference_names, names, reference_label="the reference recording", label="the other recording"):
     """For each channel of a reference recording, the position of the same channel in another.
 
@@ -217,7 +228,7 @@ class LroMergeMixin:
         rec_channel_ids = list(self.LongRecording.get_channel_ids())
         id_lookup = {str(ch_id): ch_id for ch_id in rec_channel_ids}
         native_ids = []
-        if NATIVE_ID_PROPERTY in self.LongRecording.get_property_keys():
+        if NATIVE_ID_PROPERTY in _property_keys(self.LongRecording):
             native_ids = [str(n) for n in self.LongRecording.get_property(NATIVE_ID_PROPERTY)]
             id_lookup.update(zip(native_ids, rec_channel_ids))
         if self.channel_names and len(self.channel_names) == len(rec_channel_ids):
@@ -292,7 +303,7 @@ class LroMergeMixin:
                 sub_rec = sub_rec.rename_channels(new_channel_ids=valid_names)
 
             # Name the channels as the group asked, keeping the reader's display names
-            if "channel_name" in sub_rec.get_property_keys():
+            if "channel_name" in _property_keys(sub_rec):
                 sub_rec.set_property("channel_label", [str(n) for n in sub_rec.get_property("channel_name")])
                 sub_rec.set_property("channel_name", valid_names)
 
