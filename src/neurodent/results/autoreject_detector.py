@@ -369,6 +369,13 @@ def build_fit_epochs(
     up to ``max_fit_fragments``. A ragged final fragment is skipped so every fragment has the same length.
     The detector reads no labels, so keeping labeled windows in the pool does not fit the cutoffs to them.
 
+    The pool is drawn from ``ceil(samples / samples per fragment)`` candidates, which count a ragged final
+    fragment, as the evaluation's tree (e1bc1da7) counts them. When the draw picks the ragged fragment, it
+    is left out before it is read, so the pool holds one fragment fewer than the cap. The draw used to run
+    on ``LongRecordingAnalyzer.n_fragments``, which now counts complete windows only, so a recording with a
+    ragged tail and more candidates than the cap got another pool, and other cutoffs, than the evaluation
+    gives it.
+
     Args:
         lro: A LongRecordingOrganizer.
         needed_windows: Labeled window indices to always include, or None.
@@ -388,12 +395,15 @@ def build_fit_epochs(
     from neurodent.core.utils import resolve_channels
 
     lan = LongRecordingAnalyzer(lro, fragment_len_s=fragment_len_s, apply_notch_filter=apply_notch_filter)
-    idxs = fit_pool_indices(lan.n_fragments, needed_windows, max_fit_fragments, seed)
+    # The candidates count a ragged final fragment, as the evaluation's tree does; it is dropped unread
+    n_candidates = -(-lro.LongRecording.get_num_frames() // lro.get_fragment_num_samples(fragment_len_s))
+    idxs = fit_pool_indices(n_candidates, needed_windows, max_fit_fragments, seed)
+    idxs = idxs[idxs < lan.n_fragments]  # labeled windows are never at the edge
     win = int(round(fragment_len_s * lan.f_s))
     frags, keep = [], []
     for i in idxs:
         f = lan.get_fragment_np(int(i))  # (n_samples, C) in uV
-        if f.shape[0] != win:  # ragged final fragment; labeled windows are never at the edge
+        if f.shape[0] != win:  # as the evaluation's tree skips a fragment of another length
             continue
         frags.append(f.T * 1e-6)  # (C, T) in volts
         keep.append(int(i))

@@ -7,6 +7,8 @@ applies to unlabeled recordings, ``scan_recording`` in ``scripts/labeling/reject
 1. The cutoffs of the requested configurations are fit on the recording's pool of up to
    ``max_fit_fragments`` windows, read by ``build_fit_epochs``. ``fit_seed`` seeds the subsample of a
    longer recording and nothing else; the cutoff search keeps the detector's default split seed.
+   The subsample is drawn as in the evaluation's tree, from a count that includes a ragged final
+   window, which is left out when drawn, so the pool can hold one window fewer than the cap.
    Configurations that share spectral settings are fit by one ``fit_configs`` call.
 2. Every complete window is read again through
    :class:`~neurodent.analysis.long_recording_analyzer.LongRecordingAnalyzer`, notched at the line
@@ -309,7 +311,10 @@ def compute_autoreject_flags(
     """Return the autoreject flags of every complete window of one recording, and the fitted cutoffs.
 
     Follows ``scan_recording`` in ``scripts/labeling/rejection_rates.py``, as the module docstring
-    describes, and gives the same flags and cutoffs. The cutoff search runs in this process.
+    describes, and gives the same flags and cutoffs as it gives in the evaluation's tree (e1bc1da7).
+    Until ``build_fit_epochs`` drew the pool from the evaluation's count, a recording with a ragged tail
+    and more windows than ``max_fit_fragments`` got another pool, so other cutoffs and flags. The cutoff
+    search runs in this process.
 
     Args:
         lro (LongRecordingOrganizer): The recording.

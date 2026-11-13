@@ -4,6 +4,10 @@
 ``scripts/labeling/rejection_rates.py``, the procedure the evaluation applies to unlabeled recordings,
 on recordings of several lengths: one with a ragged tail, one shorter than the fit pool and one longer.
 Its windows are the rows ``compute_windowed_analysis`` gives the same recording, in the same order.
+
+The copy of ``rejection_rates.py`` here shares this tree's ``build_fit_epochs``, so the fit pools are
+also checked against the pools the evaluation's own tree (e1bc1da7) draws, recorded below. A pool depends
+only on the recording's length, the cap and the seed.
 """
 
 import datetime
@@ -74,12 +78,23 @@ def _lro(n_samples, n_channels=3, seed=0, bursts=(), start=START):
 
 
 BURSTS = [(2, 0, 900.0), (5, 1, 1500.0), (6, 2, -1200.0), (11, 0, 700.0)]
-# (n_samples, max_fit_fragments, fit_seed): longer than the pool with a ragged tail, shorter than the
-# pool with no tail, and longer than the pool with another subsample
+# (n_samples, max_fit_fragments, fit_seed, the pool the evaluation's tree draws): longer than the pool
+# with a ragged tail, which the draw picks and the pool leaves out, shorter than the pool with no tail,
+# and longer than the pool with another subsample
 RECORDINGS = [
-    pytest.param(23 * WINDOW + 1234, 12, 0, id="23-windows-ragged-tail-pool-12"),
-    pytest.param(8 * WINDOW, 12, 0, id="8-windows-shorter-than-pool"),
-    pytest.param(17 * WINDOW + WINDOW - 1, 9, 7, id="17-windows-ragged-tail-pool-9-seed-7"),
+    pytest.param(23 * WINDOW + 1234, 12, 0, [1, 6, 8, 10, 11, 13, 14, 16, 17, 20, 22],
+                 id="23-windows-ragged-tail-pool-12"),
+    pytest.param(8 * WINDOW, 12, 0, list(range(8)), id="8-windows-shorter-than-pool"),
+    pytest.param(17 * WINDOW + WINDOW - 1, 9, 7, [0, 1, 2, 5, 8, 10, 12, 14, 16],
+                 id="17-windows-ragged-tail-pool-9-seed-7"),
+]
+# Further pools of the evaluation's tree: exactly as many complete windows as the cap plus a ragged
+# tail, which the draw picks; a recording an exact multiple of the window; and a tail of 5 samples,
+# which is never read and leaves the pool of the first recording above
+EVALUATION_POOLS = [
+    pytest.param(12 * WINDOW + 500, 12, 3, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11], id="12-windows-tail-pool-12"),
+    pytest.param(20 * WINDOW, 12, 0, [1, 2, 4, 5, 6, 8, 10, 13, 14, 17, 18, 19], id="20-windows-exact-pool-12"),
+    pytest.param(23 * WINDOW + 5, 12, 0, [1, 6, 8, 10, 11, 13, 14, 16, 17, 20, 22], id="23-windows-5-sample-tail"),
 ]
 
 
@@ -95,8 +110,8 @@ def _assert_same_as_scan(got, scan, configs, n_windows):
         assert np.array_equal(got.flags[:, k, :], flags[name]), name
 
 
-@pytest.mark.parametrize("n_samples, max_fit, fit_seed", RECORDINGS)
-def test_flags_and_cutoffs_equal_scan_recording(n_samples, max_fit, fit_seed):
+@pytest.mark.parametrize("n_samples, max_fit, fit_seed, pool", RECORDINGS)
+def test_flags_and_cutoffs_equal_scan_recording(n_samples, max_fit, fit_seed, pool):
     lro = _lro(n_samples, bursts=BURSTS)
     n_windows = n_samples // WINDOW
 
@@ -108,8 +123,25 @@ def test_flags_and_cutoffs_equal_scan_recording(n_samples, max_fit, fit_seed):
     )
 
     _assert_same_as_scan(got, scan, CONFIGS, n_windows)
-    assert got.n_fit_windows == min(n_windows, max_fit)
+    assert got.n_fit_windows == len(pool)
     assert got.flags.any() and not got.flags.all(), "some windows are flagged and some are not"
+
+
+@pytest.mark.parametrize("n_samples, max_fit, fit_seed, pool", RECORDINGS + EVALUATION_POOLS)
+def test_the_fit_pool_is_the_one_the_evaluation_tree_draws(n_samples, max_fit, fit_seed, pool):
+    """The draw counts a ragged final window, as the evaluation's tree does, and leaves it out when drawn.
+
+    Drawn from the complete windows only, the first recording's pool used to hold 12 windows, 21 among
+    them, and the cutoffs and flags differed from the evaluation's.
+    """
+    lro = _lro(n_samples)
+    fit = adr.build_fit_epochs(lro, None, fragment_len_s=WINDOW_S, max_fit_fragments=max_fit, seed=fit_seed)
+    assert np.rint(fit.grid_times / WINDOW_S).astype(int).tolist() == pool
+    assert fit.X.shape == (len(pool), 3, WINDOW)
+    got = arf.compute_autoreject_flags(
+        lro, ["autoreject/self"], window_s=WINDOW_S, max_fit_fragments=max_fit, fit_seed=fit_seed
+    )
+    assert got.n_fit_windows == len(pool) and got.flags.shape[0] == n_samples // WINDOW
 
 
 def test_every_grid_configuration_equals_scan_recording():
