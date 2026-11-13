@@ -66,6 +66,35 @@ properties:
                   throughput, high RAM). Set to a number (e.g. 250) to cap peak
                   RAM use. Only has an effect when multiprocess_mode is "dask".
                 type: ["number", "null"]
+              autoreject:
+                description: >-
+                  The adapted autoreject flags to store in each WAR's autoreject column, passed to
+                  compute_windowed_analysis as its autoreject option. null stores none.
+                oneOf:
+                  - type: "null"
+                  - type: object
+                    additionalProperties: false
+                    properties:
+                      configurations:
+                        description: >-
+                          "all" for every name of autoreject_detector.grid_config_names(), or a
+                          list of those names.
+                        oneOf:
+                          - type: string
+                            enum: ["all"]
+                          - type: array
+                            minItems: 1
+                            items:
+                              type: string
+                      max_fit_fragments:
+                        description: >-
+                          Windows per recording the cutoffs are fit on; null or 0 fits on every
+                          window.
+                        type: ["integer", "null"]
+                        minimum: 0
+                      fit_seed:
+                        description: Seed of the fit-pool subsample of a longer recording, and nothing else.
+                        type: integer
       frequency_domain_spike_detection:
         type: object
         description: Spike detection parameters

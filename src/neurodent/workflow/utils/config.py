@@ -329,29 +329,56 @@ def analysis_config(config: dict) -> dict:
 def check_autoreject_config(config: dict) -> None:
     """Refuse autoreject settings the pipeline cannot run, when the Snakefile loads the config.
 
-    ``analysis.autoreject_filter.configuration`` must be null or a name from
-    ``autoreject_detector.grid_config_names()``. ``analysis.channel_filter_config.manual.autoreject_mode``
-    "replace" leaves out the dataset config's bad_channels lists in favour of the autoreject flags,
-    so it needs that configuration. Checking here makes a dry run refuse what war_fragment_filtering
-    or war_channel_filtering_manual would refuse later.
+    ``analysis.war_generation.compute_windowed_analysis.autoreject.configurations`` must be "all"
+    or names from ``autoreject_detector.grid_config_names()``. ``analysis.autoreject_filter.configuration``
+    must be null or such a name, and one the WARs store: generation must store flags, and among
+    them that configuration. ``analysis.channel_filter_config.manual.autoreject_mode`` "replace"
+    leaves out the dataset config's bad_channels lists in favour of the autoreject flags, so it needs
+    that configuration. Checking here makes a dry run refuse what war_generation,
+    war_fragment_filtering or war_channel_filtering_manual would refuse later.
 
     Args:
         config (dict): The merged pipeline config.
 
     Raises:
-        ValueError: If the configuration is not in the grid, or replace mode has no configuration.
+        ValueError: If a name is not in the grid, the filter's configuration is not among those
+            generated, or replace mode has no configuration.
     """
     analysis = config.get("analysis") or {}
     configuration = (analysis.get("autoreject_filter") or {}).get("configuration")
     manual = (analysis.get("channel_filter_config") or {}).get("manual") or {}
     mode = manual.get("autoreject_mode", "add")
-    if configuration is not None:
+    generation = ((analysis.get("war_generation") or {}).get("compute_windowed_analysis") or {}).get("autoreject")
+    generated = None
+    if generation is not None or configuration is not None:
         from neurodent.results.autoreject_detector import grid_config_names
 
-        if configuration not in grid_config_names():
+        grid = grid_config_names()
+    if generation is not None:
+        names = (generation or {}).get("configurations", "all") if isinstance(generation, dict) else "all"
+        generated = grid if names in (None, "all") else list(names)
+        unknown = [name for name in generated if name not in grid]
+        if unknown:
+            raise ValueError(
+                f"analysis.war_generation.compute_windowed_analysis.autoreject.configurations names {unknown}, "
+                "which are not autoreject configurations; choose from autoreject_detector.grid_config_names()"
+            )
+    if configuration is not None:
+        if configuration not in grid:
             raise ValueError(
                 f"analysis.autoreject_filter.configuration {configuration!r} is not an autoreject "
                 "configuration; choose one from autoreject_detector.grid_config_names()"
+            )
+        if generated is None:
+            raise ValueError(
+                f"analysis.autoreject_filter.configuration is {configuration!r}, but "
+                "analysis.war_generation.compute_windowed_analysis.autoreject is null, so the WARs "
+                "store no autoreject flags"
+            )
+        if configuration not in generated:
+            raise ValueError(
+                f"analysis.autoreject_filter.configuration {configuration!r} is not among the "
+                "configurations analysis.war_generation.compute_windowed_analysis.autoreject stores"
             )
     if mode == "replace" and configuration is None:
         raise ValueError(

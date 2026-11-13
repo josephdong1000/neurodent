@@ -19,7 +19,7 @@ def _column_needs_encoding(col_name: str) -> bool:
     """Return True iff *col_name* is a WAR feature column whose cells hold
     nested values (list, dict, tuple, ndarray), or the autoreject column.
 
-    Every feature column qualifies — LINEAR cells are stored as a list of C
+    Every feature column qualifies: LINEAR cells are stored as a list of C
     scalars per row, BAND cells as a dict-of-lists, HIST cells as a tuple of
     arrays, etc.  The autoreject column (:data:`constants.AUTOREJECT_COLUMN`)
     holds a dict of per-channel lists of bool per row, so it is encoded the

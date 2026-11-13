@@ -34,6 +34,14 @@ analysis:
       features: ["all"]             # Feature list; "all" computes every supported feature
       multiprocess_mode: "dask"     # "dask" (parallel) or "serial"
       chunk_duration_s: 3600           # seconds of data to buffer at a time (null = single bulk allocation, fast but high RAM)
+      # Adapted autoreject flags of every window, stored in the WAR's autoreject column, so
+      # autoreject_filter can apply the configuration chosen later without new WARs. Each
+      # recording's cutoffs are fit as scripts/labeling/rejection_rates.py fits them. null stores
+      # no flags.
+      autoreject:
+        configurations: "all"       # "all" (the 38 of autoreject_detector.grid_config_names()) or a list of names
+        max_fit_fragments: 5000     # windows per recording the cutoffs are fit on; null or 0 fits on every window
+        fit_seed: 0                 # seed of the subsample of a longer recording, and nothing else
 
   # Frequency domain spike detection parameters
   frequency_domain_spike_detection:

@@ -792,8 +792,8 @@ class LazyWindowAnalysisResult:
     ) -> None:
         """Stream the cheap columns to build each pass-1 transform's cross-row state, in chain order.
 
-        Each pass-1 transform needs its cheap columns *as they would appear after the
-        preceding transforms have run*. Its columns are read in batches, the preceding
+        Each pass-1 transform needs its cheap columns as they would appear after the
+        preceding transforms have run. Its columns are read in batches, the preceding
         pass-through transforms are replayed on each batch, and the batches are joined into
         the stats its ``pass1`` receives. A preceding transform that needs pass 1 itself, such
         as an earlier ``ApplyFilters``, has had its pass 1 by then, so it can be replayed;
@@ -806,7 +806,7 @@ class LazyWindowAnalysisResult:
 
         for t in pass1_ts:
             idx = self._pending.index(t)
-            # Drop aggregating transforms — they don't shape per-row state.
+            # Aggregating transforms do not shape per-row state, so they are not replayed
             pre = [p for p in self._pending[:idx] if not p.is_aggregating]
             load_cols = sorted(set(t.required_columns_pass1) & self._available_columns)
             if not load_cols:

@@ -266,5 +266,151 @@ def test_the_snakefile_check_accepts_the_shipped_settings_and_a_grid_name():
     check_autoreject_config(shipped)
     assert shipped["analysis"]["autoreject_filter"]["configuration"] is None
     assert shipped["analysis"]["channel_filter_config"]["manual"]["autoreject_mode"] == "add"
-    check_autoreject_config({"analysis": {"autoreject_filter": {"configuration": CHOSEN},
-                                          "channel_filter_config": {"manual": {"autoreject_mode": "replace"}}}})
+    replace = _generation({"configurations": "all"}, CHOSEN)
+    replace["analysis"]["channel_filter_config"] = {"manual": {"autoreject_mode": "replace"}}
+    check_autoreject_config(replace)
+
+
+# WAR generation settings
+
+
+def _generation(autoreject, configuration=None):
+    analysis = {"war_generation": {"compute_windowed_analysis": {"autoreject": autoreject}}}
+    if configuration is not None:
+        analysis["autoreject_filter"] = {"configuration": configuration}
+    return {"analysis": analysis}
+
+
+@pytest.mark.parametrize("config, match", [
+    (_generation({"configurations": ["autoreject/self", "v3/self"]}), r"names \['v3/self'\]"),
+    (_generation(None, CHOSEN), "store no autoreject flags"),
+    (_generation({"configurations": ["autoreject/self"]}, CHOSEN), "not among the configurations"),
+])
+def test_the_snakefile_check_refuses_flags_the_wars_will_not_store(config, match):
+    with pytest.raises(ValueError, match=match):
+        check_autoreject_config(config)
+
+
+def test_the_shipped_config_stores_every_configuration_and_validates():
+    import jsonschema
+    import yaml
+
+    from neurodent.results import autoreject_detector as adr
+    from neurodent.workflow.utils.config import merge_dataset_config
+
+    shipped = yaml.safe_load((REPO / "config" / "config.yaml").read_text())
+    assert shipped["analysis"]["war_generation"]["compute_windowed_analysis"]["autoreject"] == {
+        "configurations": "all", "max_fit_fragments": adr.MAX_FIT_FRAGMENTS, "fit_seed": 0,
+    }
+    for name in ("autoreject/self", CHOSEN, adr.grid_config_names()[-1]):
+        chosen = copy.deepcopy(shipped)
+        chosen["analysis"]["autoreject_filter"]["configuration"] = name
+        check_autoreject_config(chosen)
+    schema = yaml.safe_load((REPO / "workflow" / "schemas" / "config.schema.yaml").read_text())
+    merged, _ = merge_dataset_config(shipped, "example", datasets_dir=REPO / "config" / "datasets")
+    jsonschema.Draft202012Validator(schema).validate(merged)
+    for path, value in (
+        (("war_generation", "compute_windowed_analysis", "autoreject", "fit_sed"), 0),
+        (("war_generation", "compute_windowed_analysis", "autoreject", "configurations"), "every"),
+        (("autoreject_filter", "config"), CHOSEN),
+        (("channel_filter_config", "manual", "autoreject_mode"), "both"),
+    ):
+        bad = copy.deepcopy(merged)
+        target = bad["analysis"]
+        for key in path[:-1]:
+            target = target[key]
+        target[path[-1]] = value
+        with pytest.raises(jsonschema.ValidationError):
+            jsonschema.Draft202012Validator(schema).validate(bad)
+
+
+def test_generate_wars_passes_the_autoreject_settings_on(monkeypatch):
+    import contextlib
+
+    spec = importlib.util.spec_from_file_location("generate_wars_autoreject", SCRIPTS / "generate_wars.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)  # main() is guarded by __name__, so nothing runs
+    module.snakemake = SimpleNamespace(
+        threads=1, resources=SimpleNamespace(mem_mb=8000),
+        config={"temp_directory": "/unused", "cluster": {"war_generation": {"interface": None}}},
+    )
+    monkeypatch.setattr(module.core.utils, "set_temp_directory", lambda *_: None)
+    monkeypatch.setattr(module, "apply_samples_config", lambda *_: None)
+
+    monkeypatch.setattr(module, "LocalCluster", lambda **_: contextlib.nullcontext(
+        SimpleNamespace(dashboard_link="unused")))
+    monkeypatch.setattr(module, "Client", lambda _: contextlib.nullcontext(
+        SimpleNamespace(scheduler_info=lambda: {"workers": {}})))
+    monkeypatch.setattr(module, "load_animal_recordings", lambda *a, **k: SimpleNamespace())
+    received = {}
+
+    class Analyzer:
+        def __init__(self, ao):
+            pass
+
+        def compute_bad_channels(self, **kwargs):
+            pass
+
+        def compute_windowed_analysis(self, features, **kwargs):
+            received.update(kwargs)
+            raise RuntimeError("stop after recording the settings")
+
+    monkeypatch.setattr(module, "AnimalAnalyzer", Analyzer)
+    settings = {"configurations": [CHOSEN], "max_fit_fragments": 1000, "fit_seed": 2}
+    config = {"analysis": {
+        "channel_filter_config": {"lof": {}},
+        "war_generation": {"compute_windowed_analysis": {"features": ["rms"], "autoreject": settings}},
+    }}
+    with pytest.raises(RuntimeError, match="stop after"):
+        module.generate_war_for_animal(
+            samples_config={}, config=config, animal_folders=[("", "A1", "")], animal_id="A1",
+            channel_subset=None, logger=SimpleNamespace(info=lambda *_: None, error=lambda *_: None),
+        )
+    assert received["autoreject"] == settings
+
+
+# From generation to the fragment-filtered WAR
+
+
+def test_generated_flags_mask_their_own_cells_after_standardization(tmp_path, monkeypatch):
+    """Generate a WAR with flags, standardize it to another channel order, and filter it with the scripts."""
+    import datetime
+
+    si = pytest.importorskip("spikeinterface.core")
+    from neurodent.analysis import AnimalAnalyzer
+    from neurodent.analysis.autoreject_flags import compute_autoreject_flags
+    from neurodent.loading import AnimalOrganizer, LongRecordingOrganizer
+
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
+    channels, fs, window = ["LMot", "RMot", "LBar"], 1000, 5000
+    rng = np.random.default_rng(4)
+    data = rng.standard_normal((11 * window + 300, 3)) * 30
+    for w, c in ((2, 0), (6, 2), (8, 1)):
+        data[w * window + 1000:w * window + 1200, c] += 2500.0
+    rec = si.NumpyRecording(data.astype(np.float32), sampling_frequency=float(fs)).rename_channels(
+        new_channel_ids=channels)
+    lro = LongRecordingOrganizer(item=None, recording=rec)
+    lro.manual_datetimes = datetime.datetime(2024, 5, 1, 10)
+    lro.datetimes_are_start = True
+    lro.finalize_file_timestamps()
+    ao = AnimalOrganizer.from_lros([lro], animal_id="A1", genotype="WT")
+    settings = {"configurations": ["autoreject/self", CHOSEN]}
+    war = AnimalAnalyzer(ao).compute_windowed_analysis(["rms"], window_s=5, autoreject=settings)
+    war.save_parquet_and_json(tmp_path / "war")
+    expected = compute_autoreject_flags(lro, settings["configurations"], window_s=5)
+
+    target = ["LBar", "LAud", "LMot", "RMot"]
+    config = {"analysis": {"standardization": {"channel_reorder": target, "use_abbrevs": True},
+                           "fragment_filter_config": {"high_rms": {"max_rms": 1e9}},
+                           "autoreject_filter": {"configuration": "autoreject/self"}}}
+    std = _run_script("standardize_wars", tmp_path / "war", tmp_path / "std", config, {})
+    frag = _run_script("filter_wars_fragments", tmp_path / "std", tmp_path / "frag", config, {})
+
+    assert std.channel_names == target
+    rms = extract_linear_array(frag.result["rms"])
+    for i in range(len(frag.result)):
+        for j, ch in enumerate(target):
+            flagged = ch in channels and expected.flags[i, 0, channels.index(ch)]
+            assert np.isnan(rms[i, j]) == (flagged or ch == "LAud"), (i, ch)
+    for w, c in ((2, 0), (6, 2), (8, 1)):
+        assert np.isnan(rms[w, target.index(channels[c])]), "each burst's cell is masked"

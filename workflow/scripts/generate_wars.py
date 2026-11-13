@@ -67,6 +67,12 @@ def generate_war_for_animal(samples_config, config, animal_folders, animal_id, c
     The Dask cluster is sized from the job by ``local_cluster_kwargs``: one worker per thread,
     half of the job's memory split between the workers, and a dashboard on a free port.
 
+    ``analysis.war_generation.compute_windowed_analysis.autoreject`` is passed to
+    ``compute_windowed_analysis`` as its ``autoreject`` option: null or absent adds no
+    autoreject column, and a mapping of ``configurations``, ``max_fit_fragments`` and
+    ``fit_seed`` (each optional) stores the flags of those configurations for every window, so
+    war_fragment_filtering can apply one of them later without new WARs.
+
     Args:
         config: The rule's analysis config. The scratch directory (``temp_directory``) and the
             Dask interface (``cluster.war_generation.interface``) are read from
@@ -118,6 +124,8 @@ def generate_war_for_animal(samples_config, config, animal_folders, animal_id, c
             cwa_features = cwa_config.get("features", ["all"])
             cwa_multiprocess_mode = cwa_config.get("multiprocess_mode", "dask")
             cwa_chunk_duration_s = cwa_config.get("chunk_duration_s", 3600)
+            cwa_autoreject = cwa_config.get("autoreject")
+            logger.info(f"Autoreject flags: {cwa_autoreject} (None stores none)")
             with warnings.catch_warnings():
                 warnings.filterwarnings(
                     "ignore",
@@ -128,6 +136,7 @@ def generate_war_for_animal(samples_config, config, animal_folders, animal_id, c
                     cwa_features,
                     multiprocess_mode=cwa_multiprocess_mode,
                     chunk_duration_s=cwa_chunk_duration_s,
+                    autoreject=cwa_autoreject,
                 )
 
             # Frequency-domain spike detection
