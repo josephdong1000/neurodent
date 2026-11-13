@@ -372,7 +372,13 @@ def test_the_shipped_config_stores_every_configuration_and_validates():
             jsonschema.Draft202012Validator(schema).validate(bad)
 
 
-def test_generate_wars_passes_the_autoreject_settings_on(monkeypatch):
+def _generate_until_windowed_analysis(monkeypatch, config):
+    """Run generate_war_for_animal on ``config`` until compute_windowed_analysis, and return what it was given.
+
+    Returns:
+        dict: ``lof``, the keyword arguments of compute_bad_channels, and ``cwa``, those of
+        compute_windowed_analysis.
+    """
     import contextlib
 
     spec = importlib.util.spec_from_file_location("generate_wars_autoreject", SCRIPTS / "generate_wars.py")
@@ -384,7 +390,6 @@ def test_generate_wars_passes_the_autoreject_settings_on(monkeypatch):
     )
     monkeypatch.setattr(module.core.utils, "set_temp_directory", lambda *_: None)
     monkeypatch.setattr(module, "apply_samples_config", lambda *_: None)
-
     monkeypatch.setattr(module, "LocalCluster", lambda **_: contextlib.nullcontext(
         SimpleNamespace(dashboard_link="unused")))
     monkeypatch.setattr(module, "Client", lambda _: contextlib.nullcontext(
@@ -397,24 +402,45 @@ def test_generate_wars_passes_the_autoreject_settings_on(monkeypatch):
             pass
 
         def compute_bad_channels(self, **kwargs):
-            pass
+            received["lof"] = kwargs
 
         def compute_windowed_analysis(self, features, **kwargs):
-            received.update(kwargs)
+            received["cwa"] = kwargs
             raise RuntimeError("stop after recording the settings")
 
     monkeypatch.setattr(module, "AnimalAnalyzer", Analyzer)
-    settings = {"configurations": [CHOSEN], "max_fit_fragments": 1000, "fit_seed": 2}
-    config = {"analysis": {
-        "channel_filter_config": {"lof": {}},
-        "war_generation": {"compute_windowed_analysis": {"features": ["rms"], "autoreject": settings}},
-    }}
     with pytest.raises(RuntimeError, match="stop after"):
         module.generate_war_for_animal(
             samples_config={}, config=config, animal_folders=[("", "A1", "")], animal_id="A1",
             channel_subset=None, logger=SimpleNamespace(info=lambda *_: None, error=lambda *_: None),
         )
-    assert received["autoreject"] == settings
+    return received
+
+
+@pytest.mark.parametrize("dataset", ["example", "iqsec2"])
+def test_generate_wars_reads_nothing_its_params_leave_out(monkeypatch, tmp_path, dataset):
+    """war_generation's params are pre_filter_config, without the filter settings, and the script still runs."""
+    from neurodent.workflow.utils import pre_filter_config
+    from neurodent.workflow.utils.config import load_dataset_config
+
+    config = load_dataset_config(dataset, config_path=REPO / "config" / "config.yaml",
+                                 local_path=tmp_path / "none.yaml", datasets_dir=REPO / "config" / "datasets")
+    params = pre_filter_config(config)
+    assert "autoreject_filter" not in params["analysis"] and "fragment_filter_config" not in params["analysis"]
+    received = _generate_until_windowed_analysis(monkeypatch, params)
+    cwa = config["analysis"]["war_generation"]["compute_windowed_analysis"]
+    assert received["cwa"]["autoreject"] == cwa["autoreject"]
+    assert received["lof"]["lof_chunk_duration_s"] == config["analysis"]["channel_filter_config"]["lof"][
+        "lof_chunk_duration_s"]
+
+
+def test_generate_wars_passes_the_autoreject_settings_on(monkeypatch):
+    settings = {"configurations": [CHOSEN], "max_fit_fragments": 1000, "fit_seed": 2}
+    config = {"analysis": {
+        "channel_filter_config": {"lof": {}},
+        "war_generation": {"compute_windowed_analysis": {"features": ["rms"], "autoreject": settings}},
+    }}
+    assert _generate_until_windowed_analysis(monkeypatch, config)["cwa"]["autoreject"] == settings
 
 
 # From generation to the manual channel-filtered WAR

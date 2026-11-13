@@ -28,7 +28,8 @@ rule war_standardize:
 
     The script streams the WAR, so its memory follows one row group and one batch of it
     (rule_resources, war_loading="streamed"). war_generation writes each WAR in one row group,
-    so for this rule that is the whole WAR's uncompressed size.
+    so for this rule that is the whole WAR's uncompressed size. Its config param leaves out the
+    filter settings (pre_filter_config), as war_generation's does.
     """
     input:
         war_parquet=_war_quality_filtered_parquet,
@@ -40,7 +41,7 @@ rule war_standardize:
     retries:
         config["cluster"]["war_standardize"]["retries"]
     params:
-        config=analysis_config(config),
+        config=pre_filter_config(config),
         samples_config=samples_config,
         animal_folder=get_animal_folder,
         animal_id=get_animal_id,

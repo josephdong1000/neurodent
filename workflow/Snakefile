@@ -19,7 +19,7 @@ import glob
 
 # Import workflow utilities
 from neurodent.workflow.utils import analysis_config, deep_merge_dict, merge_dataset_config, expand_animals_config, format_config_value, load_samples_config, resolve_samples_config
-from neurodent.workflow.utils import check_autoreject_config
+from neurodent.workflow.utils import check_autoreject_config, pre_filter_config
 from neurodent.workflow.utils import rule_resources
 from neurodent.workflow.utils import format_exclusion_summary, quality_filter_outcome
 from snakemake.logging import logger

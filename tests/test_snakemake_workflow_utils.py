@@ -1,15 +1,16 @@
 """Tests for Snakemake workflow utility functions.
 
-Tests the deep_merge_dict function used in Snakefile for dataset configuration merging, and
-analysis_config, the copy of the config that every rule passes to its job as a param.
+Tests the deep_merge_dict function used in Snakefile for dataset configuration merging,
+analysis_config, the copy of the config that every rule passes to its job as a param, and
+pre_filter_config, the copy without the filter settings that the rules before the filters pass.
 """
 
 import copy
 from pathlib import Path
 
 import pytest
-from neurodent.workflow.utils import analysis_config, deep_merge_dict
-from neurodent.workflow.utils.config import EXECUTION_ONLY_KEYS, load_dataset_config
+from neurodent.workflow.utils import analysis_config, deep_merge_dict, pre_filter_config
+from neurodent.workflow.utils.config import EXECUTION_ONLY_KEYS, FILTER_STAGE_KEYS, load_dataset_config
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DATASETS = sorted(p.stem for p in (REPO_ROOT / "config" / "datasets").glob("*.yaml"))
@@ -321,3 +322,97 @@ class TestAnalysisConfig:
         edited["analysis"]["fragment_filter_config"]["high_rms"]["max_rms"] += 1
 
         assert repr(analysis_config(edited)) != repr(analysis_config(config))
+
+
+def _dataset_config(dataset, tmp_path):
+    return load_dataset_config(
+        dataset,
+        config_path=REPO_ROOT / "config" / "config.yaml",
+        local_path=tmp_path / "no_local_override.yaml",
+        datasets_dir=REPO_ROOT / "config" / "datasets",
+    )
+
+
+def _set(config, path, value):
+    target = config
+    for key in path[:-1]:
+        target = target[key]
+    target[path[-1]] = value
+
+
+# Settings only the filter rules read, each with an edited value
+FILTER_EDITS = [
+    (("analysis", "autoreject_filter", "configuration"), "welch/v3/self+CMR@nf40_na100"),
+    (("analysis", "channel_filter_config", "manual", "autoreject_mode"), "replace"),
+    (("analysis", "channel_filter_config", "manual", "min_valid_channels"), 2),
+    (("analysis", "fragment_filter_config", "high_rms", "max_rms"), 321),
+    (("analysis", "fragment_filter_config", "logrms_range", "z_range"), 2.5),
+    (("analysis", "channel_filter_config", "lof", "reject_lof_threshold"), 1.75),
+    (("analysis", "channel_filter_config", "lof", "min_valid_channels"), 2),
+]
+# Settings that war_generation or war_standardize read
+GENERATION_EDITS = [
+    (("analysis", "war_generation", "compute_windowed_analysis", "autoreject", "fit_seed"), 1),
+    (("analysis", "war_generation", "compute_windowed_analysis", "chunk_duration_s"), 1800),
+    (("analysis", "channel_filter_config", "lof", "lof_chunk_duration_s"), 30),
+    (("analysis", "frequency_domain_spike_detection", "chunk_duration_s"), 1800),
+    (("analysis", "standardization", "use_abbrevs"), False),
+]
+
+
+class TestPreFilterConfig:
+    """pre_filter_config leaves the filter settings out of the params of war_generation and war_standardize.
+
+    Under the default rerun triggers, a filter setting in those params reran every WAR when it changed.
+    """
+
+    @pytest.mark.parametrize("dataset", DATASETS)
+    def test_leaves_out_exactly_the_filter_stage_entries(self, dataset, tmp_path):
+        config = _dataset_config(dataset, tmp_path)
+        expected = analysis_config(config)
+        for path in FILTER_STAGE_KEYS:
+            parent = expected
+            for key in path[:-1]:
+                parent = parent[key]
+            del parent[path[-1]]
+        result = pre_filter_config(config)
+        assert result == expected and repr(result) == repr(expected)
+        assert result["analysis"]["channel_filter_config"] == {
+            "lof": {"lof_chunk_duration_s": config["analysis"]["channel_filter_config"]["lof"]["lof_chunk_duration_s"]}
+        }
+        assert result["analysis"]["war_generation"] == config["analysis"]["war_generation"]
+
+    @pytest.mark.parametrize("dataset", DATASETS)
+    def test_editing_a_filter_setting_does_not_change_the_params(self, dataset, tmp_path):
+        config = _dataset_config(dataset, tmp_path)
+        for path, value in FILTER_EDITS:
+            edited = copy.deepcopy(config)
+            _set(edited, path, value)
+            assert repr(analysis_config(edited)) != repr(analysis_config(config)), path
+            assert repr(pre_filter_config(edited)) == repr(pre_filter_config(config)), path
+
+    @pytest.mark.parametrize("dataset", DATASETS)
+    def test_editing_a_generation_setting_still_changes_them(self, dataset, tmp_path):
+        config = _dataset_config(dataset, tmp_path)
+        for path, value in GENERATION_EDITS:
+            edited = copy.deepcopy(config)
+            _set(edited, path, value)
+            assert repr(pre_filter_config(edited)) != repr(pre_filter_config(config)), path
+
+    def test_a_config_without_the_sections_passes_through(self):
+        config = {"analysis": {"war_generation": {"pattern": "{index}"}}, "cluster": {}}
+        assert pre_filter_config(config) == {"analysis": {"war_generation": {"pattern": "{index}"}}}
+        assert config["cluster"] == {}, "the input is left alone"
+
+    def test_is_a_copy(self):
+        config = {"analysis": {"fragment_filter_config": {"high_rms": {"max_rms": 500}}, "standardization": {}}}
+        before = copy.deepcopy(config)
+        result = pre_filter_config(config)
+        result["analysis"]["standardization"]["use_abbrevs"] = False
+        assert config == before
+
+    @pytest.mark.parametrize("rule", ["war_generation", "war_standardize"])
+    def test_the_rules_before_the_filters_pass_it(self, rule):
+        text = (REPO_ROOT / "workflow" / "rules" / f"{rule}.smk").read_text()
+        assert "config=pre_filter_config(config)," in text
+        assert "analysis_config(config)" not in text

@@ -16,6 +16,9 @@ rule war_generation:
     2. Runs frequency-domain spike detection (FDSAR)
     3. Integrates spike features (nspike, lognspike) into WAR
     4. Saves both WAR and FDSAR results
+
+    Its config param leaves out the filter settings (pre_filter_config), so choosing the
+    autoreject configuration or changing a filter threshold reruns no WAR.
     """
     output:
         war_parquet="results/wars/{animal}/war.parquet",
@@ -26,7 +29,7 @@ rule war_generation:
         animal_id=get_animal_id,
         is_split_recording=lambda wc: get_joint_session_channels(wc) is not None,
         channel_subset=get_joint_session_channels,  # None for regular animals, list for joint sessions
-        config=analysis_config(config),
+        config=pre_filter_config(config),
         samples_config=samples_config,
     threads: config["cluster"]["war_generation"]["threads"]
     retries:

@@ -85,7 +85,12 @@ analysis:
     add_unique_hash: false  # Whether to add unique hash during standardization
     unique_hash_length: 4   # Random bytes in the hash if enabled, two hex characters each (4 gives 8)
 
-  # Fragment filtering configuration (temporal artifact removal)
+  # Fragment filtering configuration (temporal artifact removal). This section, autoreject_filter,
+  # channel_filter_config.manual and the LOF threshold, reject_channels and min_valid_channels are
+  # left out of the params of war_generation and war_standardize (pre_filter_config), so under the
+  # default rerun triggers a change to them reruns only the filter rules and the rules after them,
+  # never a WAR. Under --rerun-triggers mtime input nothing reruns: name the first rule to redo in
+  # --forcerun (war_fragment_filtering, war_channel_filtering_manual or war_channel_filtering_lof).
   fragment_filter_config:
     logrms_range:
       z_range: 3
@@ -102,8 +107,9 @@ analysis:
   # minimum of valid channels of its own, so a cell is kept when none of the fragment filters,
   # autoreject and the lists rejects it. The LOF branch and the fragment-filtered WARs (and their
   # flattened copies) never apply it. It reads the WARs' autoreject column, so changing it needs no
-  # new WARs. It sits beside fragment_filter_config, not in it, because the evaluation's settings
-  # reader refuses entries there other than the four filters above.
+  # new WARs (see the rerun note above; with --rerun-triggers mtime input, add --forcerun
+  # war_channel_filtering_manual). It sits beside fragment_filter_config, not in it, because the
+  # evaluation's settings reader refuses entries there other than the four filters above.
   autoreject_filter:
     configuration: null  # A name from autoreject_detector.grid_config_names(); null leaves it off
 

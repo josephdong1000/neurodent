@@ -326,6 +326,52 @@ def analysis_config(config: dict) -> dict:
     }
 
 
+FILTER_STAGE_KEYS = (
+    ("analysis", "fragment_filter_config"),
+    ("analysis", "autoreject_filter"),
+    ("analysis", "channel_filter_config", "manual"),
+    ("analysis", "channel_filter_config", "lof", "reject_lof_threshold"),
+    ("analysis", "channel_filter_config", "lof", "reject_channels"),
+    ("analysis", "channel_filter_config", "lof", "min_valid_channels"),
+)
+"""Config entries that only the filter rules and the rules after them read.
+
+war_generation reads ``analysis.war_generation``, ``analysis.frequency_domain_spike_detection``,
+``overrides`` and, of ``analysis.channel_filter_config``, only ``lof.lof_chunk_duration_s``;
+war_standardize reads ``analysis.standardization``. Neither reads these.
+"""
+
+
+def pre_filter_config(config: dict) -> dict:
+    """Return the analysis config without the filter settings, for the rules before the filters.
+
+    war_generation and war_standardize pass this to their jobs as the ``config`` param: the
+    :func:`analysis_config` copy without the entries of :data:`FILTER_STAGE_KEYS`. They used to pass
+    :func:`analysis_config` itself. Snakemake reruns a job when its params change, so choosing the
+    autoreject configuration, switching ``autoreject_mode``, or changing a fragment filter or LOF
+    threshold after the WARs existed reran every war_generation job under the default rerun
+    triggers, hours of work that changed no WAR. Now such a change reruns the filter rules and the
+    rules after them only. Their scripts read the config from this param, so they cannot read an
+    entry left out here.
+
+    Args:
+        config (dict): The merged pipeline config, as the Snakefile holds it.
+
+    Returns:
+        dict: A deep copy of ``config`` without the execution-only keys and the filter-stage
+        entries, every other key in its original order. A section whose entries were all left out
+        stays, empty.
+    """
+    out = analysis_config(config)
+    for path in FILTER_STAGE_KEYS:
+        parent = out
+        for key in path[:-1]:
+            parent = parent.get(key) if isinstance(parent, dict) else None
+        if isinstance(parent, dict):
+            parent.pop(path[-1], None)
+    return out
+
+
 def check_autoreject_config(config: dict) -> None:
     """Refuse autoreject settings the pipeline cannot run, when the Snakefile loads the config.
 
