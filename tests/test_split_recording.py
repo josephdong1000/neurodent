@@ -743,3 +743,78 @@ class TestDefaultSiExtractor:
         assert not offending, f"Unexpected load_extractor deprecation: {[str(w.message) for w in offending]}"
         assert lro.LongRecording.get_num_channels() == 2
 
+
+
+# Channel IDs and display names
+
+def _ported_lro(ids, display_names):
+    """An in-memory LRO whose recording has Intan-style channel IDs and its own display names.
+
+    Column j holds the constant j, so a split shows which columns it picked.
+    """
+    traces = np.tile(np.arange(len(ids), dtype=np.float32), (1000, 1))
+    recording = si.NumpyRecording(traces_list=[traces], sampling_frequency=1000.0, channel_ids=list(ids))
+    recording.set_property("channel_name", list(display_names))
+    return LongRecordingOrganizer(item=None, recording=recording)
+
+
+class TestSplitByChannelId:
+    """A group may name channels by ID or by display name, and IDs match first.
+
+    The ap3b2 Intan files carry edited display names (LeftAud on port A, leftAud on port B)
+    while the dataset config names each animal's channels by native ID (A-009).
+    """
+
+    IDS = ["A-009", "A-010", "B-009", "B-010"]
+    NAMES = ["LeftAud", "LeftVis", "leftAud", "leftVisual"]
+
+    def test_ids_pick_channels_whose_display_names_were_edited(self):
+        lro = _ported_lro(self.IDS, self.NAMES)
+        splits = lro.split({"port_a": ["A-009", "A-010"], "port_b": ["B-009", "B-010"]})
+
+        assert splits["port_a"].LongRecording.get_traces()[0].tolist() == [0.0, 1.0]
+        assert splits["port_b"].LongRecording.get_traces()[0].tolist() == [2.0, 3.0]
+
+    def test_split_recordings_are_named_as_the_group_asked(self):
+        child = _ported_lro(self.IDS, self.NAMES).split({"port_b": ["B-010", "B-009"]})["port_b"]
+
+        assert child.channel_names == ["B-010", "B-009"]
+        assert child.LongRecording.get_traces()[0].tolist() == [3.0, 2.0]
+        assert list(child.LongRecording.get_property("channel_label")) == ["leftVisual", "leftAud"]
+
+    def test_ids_still_pick_channels_after_a_merge_renamed_them(self):
+        # Merging conforms a recording to its channel names, which renames its IDs to the
+        # display names; the IDs the reader gave survive in the native_channel_id property
+        from neurodent.loading.lro_merge import conform_channels
+
+        lro = _ported_lro(self.IDS, self.NAMES)
+        conform_channels(lro, lro.channel_names)
+        assert [str(i) for i in lro.LongRecording.get_channel_ids()] == self.NAMES
+
+        child = lro.split({"port_b": ["B-009", "B-010"]})["port_b"]
+        assert child.channel_names == ["B-009", "B-010"]
+        assert child.LongRecording.get_traces()[0].tolist() == [2.0, 3.0]
+
+    def test_display_names_still_pick_channels(self):
+        child = _ported_lro(self.IDS, self.NAMES).split({"port_a": ["LeftVis", "LeftAud"]})["port_a"]
+
+        assert child.channel_names == ["LeftVis", "LeftAud"]
+        assert child.LongRecording.get_traces()[0].tolist() == [1.0, 0.0]
+
+    def test_a_repeated_display_name_is_refused_but_its_ids_work(self):
+        lro = _ported_lro(self.IDS, ["Aud", "Vis", "Aud", "Vis"])
+
+        with pytest.raises(ValueError, match="more than one channel"):
+            lro.split({"port_a": ["Aud", "Vis"]})
+        child = lro.split({"port_b": ["B-009", "B-010"]})["port_b"]
+        assert child.LongRecording.get_traces()[0].tolist() == [2.0, 3.0]
+
+    @pytest.mark.mutates_constants
+    def test_ids_resolve_through_a_channels_map_keyed_on_ids(self):
+        from neurodent import constants
+        from neurodent.core.utils import resolve_channels
+
+        constants.set_channel_map({"LAud": ["A-009", "B-009"], "LVis": ["A-010", "B-010"]})
+        child = _ported_lro(self.IDS, self.NAMES).split({"port_b": ["B-009", "B-010"]})["port_b"]
+
+        assert resolve_channels(child.channel_names) == ["LAud", "LVis"]
