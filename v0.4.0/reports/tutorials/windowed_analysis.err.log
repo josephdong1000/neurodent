@@ -1,0 +1,110 @@
+Traceback (most recent call last):
+  File "/home/runner/work/neurodent/neurodent/.venv/lib/python3.10/site-packages/jupyter_cache/executors/utils.py", line 58, in single_nb_execution
+    executenb(
+  File "/home/runner/work/neurodent/neurodent/.venv/lib/python3.10/site-packages/nbclient/client.py", line 1319, in execute
+    return NotebookClient(nb=nb, resources=resources, km=km, **kwargs).execute()
+  File "/home/runner/work/neurodent/neurodent/.venv/lib/python3.10/site-packages/jupyter_core/utils/__init__.py", line 165, in wrapped
+    return loop.run_until_complete(inner)
+  File "/home/runner/work/_temp/uv-python-dir/cpython-3.10.8-linux-x86_64-gnu/lib/python3.10/asyncio/base_events.py", line 649, in run_until_complete
+    return future.result()
+  File "/home/runner/work/neurodent/neurodent/.venv/lib/python3.10/site-packages/nbclient/client.py", line 709, in async_execute
+    await self.async_execute_cell(
+  File "/home/runner/work/neurodent/neurodent/.venv/lib/python3.10/site-packages/nbclient/client.py", line 1062, in async_execute_cell
+    await self._check_raise_for_error(cell, cell_index, exec_reply)
+  File "/home/runner/work/neurodent/neurodent/.venv/lib/python3.10/site-packages/nbclient/client.py", line 918, in _check_raise_for_error
+    raise CellExecutionError.from_cell_and_msg(cell, exec_reply_content)
+nbclient.exceptions.CellExecutionError: An error occurred while executing the following cell:
+------------------
+war_filtered = (
+    war_all
+    .filter_logrms_range(z_range=3)           # Remove outliers (±3 SD)
+    .filter_high_rms(max_rms=500)             # Remove high amplitude artifacts
+    .filter_low_rms(min_rms=10)               # Remove low amplitude periods
+    # .filter_high_beta(max_beta_prop=0.4)      # Remove high beta activity
+    .filter_reject_channels_by_session()      # Reject bad channels
+)
+
+print("Filtering completed!")
+------------------
+
+----- stderr -----
+INFO:root:logrms_range: filtered 0/10
+----- stderr -----
+INFO:root:high_rms: filtered 0/10
+----- stderr -----
+INFO:root:low_rms: filtered 0/10
+------------------
+
+[0;31m---------------------------------------------------------------------------[0m
+[0;31mValueError[0m                                Traceback (most recent call last)
+Cell [0;32mIn[10], line 7[0m
+[1;32m      1[0m war_filtered [38;5;241m=[39m (
+[1;32m      2[0m     [43mwar_all[49m
+[1;32m      3[0m [43m    [49m[38;5;241;43m.[39;49m[43mfilter_logrms_range[49m[43m([49m[43mz_range[49m[38;5;241;43m=[39;49m[38;5;241;43m3[39;49m[43m)[49m[43m           [49m[38;5;66;43;03m# Remove outliers (±3 SD)[39;49;00m
+[1;32m      4[0m [43m    [49m[38;5;241;43m.[39;49m[43mfilter_high_rms[49m[43m([49m[43mmax_rms[49m[38;5;241;43m=[39;49m[38;5;241;43m500[39;49m[43m)[49m[43m             [49m[38;5;66;43;03m# Remove high amplitude artifacts[39;49;00m
+[1;32m      5[0m [43m    [49m[38;5;241;43m.[39;49m[43mfilter_low_rms[49m[43m([49m[43mmin_rms[49m[38;5;241;43m=[39;49m[38;5;241;43m10[39;49m[43m)[49m[43m               [49m[38;5;66;43;03m# Remove low amplitude periods[39;49;00m
+[1;32m      6[0m [43m    [49m[38;5;66;43;03m# .filter_high_beta(max_beta_prop=0.4)      # Remove high beta activity[39;49;00m
+[0;32m----> 7[0m [43m    [49m[38;5;241;43m.[39;49m[43mfilter_reject_channels_by_session[49m[43m([49m[43m)[49m      [38;5;66;03m# Reject bad channels[39;00m
+[1;32m      8[0m )
+[1;32m     10[0m [38;5;28mprint[39m([38;5;124m"[39m[38;5;124mFiltering completed![39m[38;5;124m"[39m)
+
+File [0;32m~/work/neurodent/neurodent/src/neurodent/results/war_filtering.py:421[0m, in [0;36mWARFilterMixin.filter_reject_channels_by_session[0;34m(self, bad_channels_dict, use_abbrevs)[0m
+[1;32m    368[0m [38;5;28;01mdef[39;00m[38;5;250m [39m[38;5;21mfilter_reject_channels_by_session[39m(
+[1;32m    369[0m     [38;5;28mself[39m, bad_channels_dict: [38;5;28mdict[39m[[38;5;28mstr[39m, [38;5;28mlist[39m[[38;5;28mstr[39m]] [38;5;241m=[39m [38;5;28;01mNone[39;00m, use_abbrevs: [38;5;28mbool[39m [38;5;241m=[39m [38;5;28;01mNone[39;00m
+[1;32m    370[0m ) [38;5;241m-[39m[38;5;241m>[39m [38;5;124m"[39m[38;5;124mWindowAnalysisResult[39m[38;5;124m"[39m:
+[1;32m    371[0m [38;5;250m    [39m[38;5;124;03m"""Filter out bad channels by recording session.[39;00m
+[1;32m    372[0m 
+[1;32m    373[0m [38;5;124;03m    Args:[39;00m
+[0;32m   (...)[0m
+[1;32m    419[0m [38;5;124;03m        - If a channel name is not recognized, a warning is logged but other channels are still processed[39;00m
+[1;32m    420[0m [38;5;124;03m    """[39;00m
+[0;32m--> 421[0m     mask [38;5;241m=[39m [38;5;28;43mself[39;49m[38;5;241;43m.[39;49m[43mget_filter_reject_channels_by_recording_session[49m[43m([49m
+[1;32m    422[0m [43m        [49m[43mbad_channels_dict[49m[38;5;241;43m=[39;49m[43mbad_channels_dict[49m[43m,[49m[43m [49m[43muse_abbrevs[49m[38;5;241;43m=[39;49m[43muse_abbrevs[49m
+[1;32m    423[0m [43m    [49m[43m)[49m
+[1;32m    424[0m     [38;5;28;01mreturn[39;00m [38;5;28mself[39m[38;5;241m.[39m_create_filtered_copy(mask, filter_name[38;5;241m=[39m[38;5;124m"[39m[38;5;124mreject_channels_by_session[39m[38;5;124m"[39m)
+
+File [0;32m~/work/neurodent/neurodent/src/neurodent/results/war_filtering.py:177[0m, in [0;36mWARFilterMixin.get_filter_reject_channels_by_recording_session[0;34m(self, bad_channels_dict, use_abbrevs, save_bad_channels, **kwargs)[0m
+[1;32m    154[0m [38;5;250m[39m[38;5;124;03m"""Filter channels to reject for each recording session[39;00m
+[1;32m    155[0m 
+[1;32m    156[0m [38;5;124;03mArgs:[39;00m
+[0;32m   (...)[0m
+[1;32m    174[0m [38;5;124;03m    ValueError: If no bad_channels_dict is given.[39;00m
+[1;32m    175[0m [38;5;124;03m"""[39;00m
+[1;32m    176[0m channel_info [38;5;241m=[39m [38;5;28mself[39m[38;5;241m.[39m_channel_info()
+[0;32m--> 177[0m mask [38;5;241m=[39m [43mFILTER_REGISTRY[49m[43m[[49m[38;5;124;43m"[39;49m[38;5;124;43mreject_channels_by_session[39;49m[38;5;124;43m"[39;49m[43m][49m[38;5;241;43m.[39;49m[43mapply[49m[43m([49m
+[1;32m    178[0m [43m    [49m[38;5;28;43mself[39;49m[38;5;241;43m.[39;49m[43mresult[49m[43m,[49m
+[1;32m    179[0m [43m    [49m[43mchannel_info[49m[43m,[49m
+[1;32m    180[0m [43m    [49m[38;5;28;43mlen[39;49m[43m([49m[38;5;28;43mself[39;49m[38;5;241;43m.[39;49m[43mresult[49m[43m)[49m[43m,[49m
+[1;32m    181[0m [43m    [49m[43mbad_channels_dict[49m[38;5;241;43m=[39;49m[43mbad_channels_dict[49m[43m,[49m
+[1;32m    182[0m [43m    [49m[43muse_abbrevs[49m[38;5;241;43m=[39;49m[43muse_abbrevs[49m[43m,[49m
+[1;32m    183[0m [43m[49m[43m)[49m
+[1;32m    185[0m [38;5;28;01mif[39;00m save_bad_channels [38;5;129;01mis[39;00m [38;5;129;01mnot[39;00m [38;5;28;01mNone[39;00m [38;5;129;01mand[39;00m bad_channels_dict:
+[1;32m    186[0m     animaldays [38;5;241m=[39m [38;5;28mself[39m[38;5;241m.[39mresult[[38;5;124m"[39m[38;5;124manimalday[39m[38;5;124m"[39m][38;5;241m.[39munique()
+
+File [0;32m~/work/neurodent/neurodent/src/neurodent/results/filters.py:261[0m, in [0;36m_filter_reject_channels_by_session[0;34m(df_stats, channel_info, n_windows, bad_channels_dict, use_abbrevs, **_kwargs)[0m
+[1;32m    252[0m [38;5;28;01mdef[39;00m[38;5;250m [39m[38;5;21m_filter_reject_channels_by_session[39m(
+[1;32m    253[0m     df_stats: pd[38;5;241m.[39mDataFrame,
+[1;32m    254[0m     channel_info: ChannelInfo,
+[0;32m   (...)[0m
+[1;32m    259[0m     [38;5;241m*[39m[38;5;241m*[39m_kwargs: Any,
+[1;32m    260[0m ) [38;5;241m-[39m[38;5;241m>[39m np[38;5;241m.[39mndarray:
+[0;32m--> 261[0m     [43mrequire_bad_channels_dict[49m[43m([49m[43mbad_channels_dict[49m[43m)[49m
+[1;32m    262[0m     n_channels [38;5;241m=[39m [38;5;28mlen[39m(channel_info[38;5;241m.[39mchannel_names)
+[1;32m    263[0m     mask [38;5;241m=[39m np[38;5;241m.[39mones((n_windows, n_channels), dtype[38;5;241m=[39m[38;5;28mbool[39m)
+
+File [0;32m~/work/neurodent/neurodent/src/neurodent/results/filters.py:245[0m, in [0;36mrequire_bad_channels_dict[0;34m(bad_channels_dict)[0m
+[1;32m    235[0m [38;5;250m[39m[38;5;124;03m"""Refuse a reject_channels_by_session filter that was given no bad_channels_dict.[39;00m
+[1;32m    236[0m 
+[1;32m    237[0m [38;5;124;03mThe filter masks only the channels it is given. Without a dict it used to mask the WAR's[39;00m
+[0;32m   (...)[0m
+[1;32m    242[0m [38;5;124;03m    ValueError: If ``bad_channels_dict`` is None.[39;00m
+[1;32m    243[0m [38;5;124;03m"""[39;00m
+[1;32m    244[0m [38;5;28;01mif[39;00m bad_channels_dict [38;5;129;01mis[39;00m [38;5;28;01mNone[39;00m:
+[0;32m--> 245[0m     [38;5;28;01mraise[39;00m [38;5;167;01mValueError[39;00m(
+[1;32m    246[0m         [38;5;124m"[39m[38;5;124mreject_channels_by_session needs a bad_channels_dict, the channels to reject for [39m[38;5;124m"[39m
+[1;32m    247[0m         [38;5;124m"[39m[38;5;124meach animalday. Pass one, [39m[38;5;132;01m{}[39;00m[38;5;124m to reject none. It no longer uses the WAR[39m[38;5;124m'[39m[38;5;124ms stored [39m[38;5;124m"[39m
+[1;32m    248[0m         [38;5;124m"[39m[38;5;124mbad_channels_dict.[39m[38;5;124m"[39m
+[1;32m    249[0m     )
+
+[0;31mValueError[0m: reject_channels_by_session needs a bad_channels_dict, the channels to reject for each animalday. Pass one, {} to reject none. It no longer uses the WAR's stored bad_channels_dict.
+
